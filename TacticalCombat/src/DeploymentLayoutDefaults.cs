@@ -1,0 +1,58 @@
+namespace TacticalCombat
+{
+    /// <summary>Generated: the default deployment layouts (from _Modding/DeploymentZones.md).</summary>
+    internal static class DeploymentLayoutDefaults
+    {
+        internal static readonly string[] Lines =
+        {
+            "PlayDefensiveBalancedLostShipRepair | -200 550 0 | 0 0 0 | -200 -550 0 | Back   # Grim Recycling",
+            "PlayDefensiveBalancedShieldReload | -100 640 0 | -300 0 0 | 0 -540 0 | Back   # Emergency Battery",
+            "PlayDefensiveBalancedShortRangeDefense | -50 450 0 | 0 0 0 | 0 -450 0 | Back   # Shield Wall",
+            "PlayDefensiveLongCriticReduction | 0 650 0 | -250 0 0 | -250 -550 0 | Back   # Unlucky Arms",
+            "PlayDefensiveLongDamageReduction | -300 550 0 | -300 0 0 | -300 -550 0 | Back   # Prudent Positions",
+            "PlayDefensiveLongDefenseBoost | -250 550 0 | -350 0 0 | -250 -550 0 | Flanks   # Endure",
+            "PlayDefensiveLongProjectileManpowerAbsorptionIncrease | -100 550 0 | -250 0 0 | -350 -550 0 | Back   # Anti-Shrapnel Hull",
+            "PlayDefensiveLongShieldIncrease | -100 0 0 | -350 550 0 | -350 -550 0 | Back   # Power to Shields",
+            "PlayDefensiveLongUnarmedDefenseIncrease | 0 0 0 | -300 540 0 | -450 -540 0 | Back   # Diplomatic Immunity",
+            "PlayDefensiveMediumLongRangeDefense | -200 550 0 | -200 0 0 | -200 -550 0 | Back   # Hard Target",
+            "PlayDefensiveMediumMoralePenalty | -150 450 0 | -100 0 0 | -150 -450 0 | Back   # Hopeless",
+            "PlayDefensiveMediumSquadronDefenseBoost | -350 0 0 | -100 550 0 | -100 -550 0 | Back   # Closed Airspace",
+            "PlayDefensiveShortAccuracyReduction | 150 550 0 | 100 0 0 | 150 -550 0 | Back   # Evasive Maneuvers",
+            "PlayDefensiveShortEnergyManpowerAbsorptionIncrease | 0 550 0 | -150 0 0 | 0 -550 0 | Back   # Radiation Shield",
+            "PlayDefensiveShortHullPlatingIncrease | -50 450 0 | -50 -450 0 | -300 0 0 | Back   # Turtle",
+            "PlayOffensiveBalancedDamageIncrease | 100 550 0 | 150 0 0 | 100 -550 0 | Back   # Bigger is Better",
+            "PlayOffensiveBalancedInfluenceAgainstDamage | 100 550 0 | -100 0 0 | 250 -550 0 | Back   # By Any Means",
+            "PlayOffensiveBalancedShieldPenetrationIncrease | 200 550 0 | 0 0 0 | -200 -550 0 | Back   # Plasma Distortion",
+            "PlayOffensiveBalancedShieldPenetrationIncrease2 | 200 -550 0 | 0 0 0 | -200 550 0 | Back   # Plasma Distortion++",
+            "PlayOffensiveBalancedSquadronOffenseBoost | 200 550 0 | 0 0 0 | -150 -620 30 | Left   # Strafing Run",
+            "PlayDefensiveLongCooldownIncrease | -100 550 0 | -100 0 0 | 50 -550 0 | Back   # Temporal Drag",
+            "PlayOffensiveLongDamageIncreasePerShip | 0 550 0 | 0 0 0 | 0 -550 0 | Back   # Barrage Fire",
+            "PlayOffensiveLongSplashDamage | -50 550 0 | 100 0 0 | -50 -550 0 | Back   # Collateral Damage",
+            "PlayOffensiveMediumCriticIncrease | 100 550 0 | 250 0 0 | 100 -550 0 | Back   # Get Lucky",
+            "PlayOffensiveMediumDefenseReductionPerCP | 150 550 0 | 250 0 0 | 150 -550 0 | Back   # Easy Targets",
+            "PlayOffensiveMediumEnergyManpowerKillIncrease | 150 550 0 | -50 0 0 | 150 -550 0 | Back   # Irradiation",
+            "PlayOffensiveMediumLostShipDamageIncrease | 250 480 0 | -150 0 0 | 250 -480 0 | Back   # The Fewer the Proud",
+            "PlayOffensiveMediumProjectileHullPlatingPenetrationIncrease | -50 550 0 | 200 0 0 | -50 -550 0 | Back   # Sheredyn Slugs",
+            "PlayOffensiveMediumProjectilePenertrationIncrease | -150 550 0 | 0 0 0 | 200 -550 0 | Back   # Gravity Distortion",
+            "PlayOffensiveMediumProjectilePenertrationIncrease2 | -150 -550 0 | 0 0 0 | 200 550 0 | Back   # Gravity Distortion++",
+            "PlayOffensiveMediumSquadronDamageIncreasePerSquadron | 100 550 0 | -150 0 0 | 100 -550 0 | Back   # Wing Coordination",
+            "PlayOffensiveShortAccuracyReductionPerSquadron | 250 480 0 | 250 -480 0 | -150 0 0 | Back   # Scramble Targeting Systems",
+            "PlayOffensiveShortDamageBoost | 300 550 0 | 300 0 0 | 300 -550 0 | Flanks   # Berserker",
+            "PlayOffensiveShortManpowerAgainstDamage | 100 550 0 | 0 0 0 | 100 -550 0 | Back   # Needs of the Many",
+            "PlayOffensiveShortMoraleBonusIncrease | -100 0 0 | 300 0 0 | -500 0 0 | Back   # Team Spirit",
+            "PlayOffensiveShortProjectileManpowerKillIncrease | 250 510 0 | 250 -510 0 | -100 0 0 | Back   # Shrapnel Munitions",
+            "PlayOffensiveShortWeakestTargeting | 300 550 0 | 100 0 0 | 300 -550 0 | Back   # Soft Targets",
+            "PlayPostBalancedActionGain | -150 550 0 | 0 0 0 | 150 -550 0 | Back   # Full Reserves",
+            "PlayPostBalancedOpponentRecycling | 150 550 0 | -50 0 0 | 150 -550 0 | Back   # Take Trophies",
+            "PlayPostBalancedRecycling | 0 550 0 | -250 0 0 | 0 -550 0 | Back   # Revive and Rebuild",
+            "PlayPostBalancedXPIncrease | 0 550 0 | 0 0 0 | 0 -550 0 | Back   # Post-Op Analysis",
+            "PlayPostLongEmpireManpowerSaving | -100 0 0 | -350 550 0 | -350 -550 0 | Back   # Lifepods Away!",
+            "PlayPostLongLostShipXPIncrease | -350 0 0 | -50 540 0 | -50 -540 0 | Back   # Smart Survivors",
+            "PlayPostLongShipRepairWithSquadron | -350 540 0 | -350 -540 0 | -50 0 0 | Back   # Repair Protocol",
+            "PlayPostMediumRepair | -100 550 0 | -100 0 0 | -300 -550 0 | Back   # Repair and Recover",
+            "PlayPostShortInfluenceGain | 150 550 0 | 0 0 0 | 150 -550 0 | Back   # Influential",
+            "PlayPostShortMovementGain | 0 550 0 | 100 0 0 | 0 -550 0 | Flanks   # En Passant",
+            "PlayPostShortScienceGain | -200 550 0 | 150 0 0 | 150 -550 0 | Back   # Science from Scrap",
+        };
+    }
+}

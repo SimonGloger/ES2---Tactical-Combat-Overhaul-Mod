@@ -1,0 +1,56 @@
+<Project>
+  <Import Project="Sdk.props" Sdk="Microsoft.NET.Sdk" />
+
+  <!--
+    Endless Space 2 runs Unity 5.5.1 on Mono with the .NET 3.5 profile.
+    We compile against the game's own mscorlib/System assemblies (NoStdLib) so no
+    reference-assembly packages need downloading.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net35</TargetFramework>
+    <AssemblyName>TacticalCombat</AssemblyName>
+    <RootNamespace>TacticalCombat</RootNamespace>
+    <LangVersion>7.3</LangVersion>
+    <NoStdLib>true</NoStdLib>
+    <DisableImplicitFrameworkReferences>true</DisableImplicitFrameworkReferences>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <DebugType>portable</DebugType>
+    <!-- The game folder: by default the repo sits in <game>\_Modding. Elsewhere: dotnet build -p:GameDir="X:\...\Endless Space 2\" -->
+    <GameDir Condition="'$(GameDir)' == ''">$(MSBuildThisFileDirectory)..\..\</GameDir>
+    <ManagedDir>$(GameDir)EndlessSpace2_Data\Managed\</ManagedDir>
+    <BepInExDir>$(GameDir)BepInEx\</BepInExDir>
+    <!-- Use the game's Mono assemblies as the "framework" so no .NET 3.5 targeting pack is needed. -->
+    <FrameworkPathOverride>$(ManagedDir)</FrameworkPathOverride>
+    <DisableHandlePackageFileConflicts>true</DisableHandlePackageFileConflicts>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="mscorlib"><HintPath>$(ManagedDir)mscorlib.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="System"><HintPath>$(ManagedDir)System.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="System.Core"><HintPath>$(ManagedDir)System.Core.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="System.Xml"><HintPath>$(ManagedDir)System.Xml.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine"><HintPath>$(ManagedDir)UnityEngine.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Assembly-CSharp"><HintPath>$(ManagedDir)Assembly-CSharp.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Assembly-CSharp-firstpass"><HintPath>$(ManagedDir)Assembly-CSharp-firstpass.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Amplitude"><HintPath>$(ManagedDir)Amplitude.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="BepInEx"><HintPath>$(BepInExDir)core\BepInEx.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="0Harmony"><HintPath>$(BepInExDir)core\0Harmony.dll</HintPath><Private>false</Private></Reference>
+  </ItemGroup>
+
+  <!-- Copy the built plugin straight into the game's plugin folder. -->
+  <Target Name="DeployPlugin" AfterTargets="Build">
+    <MakeDir Directories="$(BepInExDir)plugins\TacticalCombat" />
+    <!-- Non-fatal: while the game is running the deployed dll is locked. Rebuild after closing the game. -->
+    <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(BepInExDir)plugins\TacticalCombat" Retries="0" ContinueOnError="WarnAndContinue" />
+  </Target>
+
+  <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk" />
+
+  <!-- Skip the .NET 3.5 targeting-pack lookup; references come from the game's Managed folder. -->
+  <Target Name="GetReferenceAssemblyPaths">
+    <PropertyGroup>
+      <TargetFrameworkDirectory>$(ManagedDir)</TargetFrameworkDirectory>
+    </PropertyGroup>
+  </Target>
+</Project>

@@ -1,0 +1,18 @@
+# The repo is the _Modding folder, but only what is listed here is published.
+# Everything else (decompiled game code, tools, notes, proposals) stays private.
+/*
+!/.gitignore
+!/.gitattributes
+!/.github/
+!/README.md
+!/LICENSE
+!/CHANGELOG.md
+!/release.ps1
+!/third-party/
+!/TacticalCombat/
+
+# build output
+/TacticalCombat/bin/
+/TacticalCombat/obj/
+*.user
+.vs/
