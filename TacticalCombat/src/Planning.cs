@@ -25,6 +25,9 @@ namespace TacticalCombat
             public Quaternion EndRot;    // full 3D orientation at the end of the course
             public float Turn, Pitch, Roll, Speed; // the heading box: degrees right / up / right wing down, distance along the course
             public bool Confirmed;           // only confirmed courses are flown
+            // Inertia: velocity (per phase) at the start and at the end of the course; Speed is then the signed thrust
+            public Vector3 StartVelocity, EndVelocity;
+            public float Lateral;            // Inertia: lateral thrust, + starboard / - port (shares the budget with Speed)
         }
 
         private static readonly AccessTools.FieldRef<GalaxyEncounter, List<GalaxyEncounterShip>> shipsRef =
@@ -113,6 +116,7 @@ namespace TacticalCombat
             halfBonus = config.Bind("Movement", "HalfAheadTurnBonus", 5f, "Extra turn and pitch limit (degrees) at Half Ahead.");
             turnReduction = config.Bind("Movement", "TurnLimitReduction", 10f,
                 "Taken off every MaxTurnDegrees value (turn, pitch and tilt share the limit), before auras, modules and the speed-band bonus.");
+            Inertia.Init(config);
             Camera.onPostRender += OnPostRenderCallback;
         }
 
@@ -166,9 +170,9 @@ namespace TacticalCombat
         internal static int SizeClass(GalaxyEncounterShip ship)
         {
             var tags = ship.EncounterShip.Ship.SimulationObject.Tags;
-            if (tags.Contains("ShipSizeHuge") || tags.Contains("ShipSizeJuggernaut")) return 3;
-            if (tags.Contains("ShipSizeLarge")) return 2;
-            if (tags.Contains("ShipSizeMedium")) return 1;
+            if (tags.Contains(TagNames.ShipSizeHuge) || tags.Contains(TagNames.ShipSizeJuggernaut)) return 3;
+            if (tags.Contains(TagNames.ShipSizeLarge)) return 2;
+            if (tags.Contains(TagNames.ShipSizeMedium)) return 1;
             return 0;
         }
 
@@ -210,11 +214,14 @@ namespace TacticalCombat
         }
 
         internal static float SlowShare { get { return slowShare.Value; } }
+        internal static float SlowBonus { get { return slowBonus.Value; } }
+        internal static float HalfBonus { get { return halfBonus.Value; } }
         internal static float FullShare { get { return fullShare.Value; } }
 
         /// <summary>Turn and pitch limit for a course of the given length: the ship's turn limit plus the speed-band bonus.</summary>
         internal static float CourseLimit(GalaxyEncounterShip ship, float speed)
         {
+            if (Inertia.On) return Inertia.CourseLimit(ship, speed, Inertia.Moving(ship));
             int band = SpeedBand(ship, speed);
             float bonus = band == 0 ? slowBonus.Value : band == 1 ? halfBonus.Value : 0f;
             return Mathf.Clamp(MaxTurn(ship) + bonus, 0f, 180f);
@@ -259,7 +266,33 @@ namespace TacticalCombat
 
         internal static void SetCourse(GalaxyEncounterShip ship, float turn, float pitch, float roll, float speed)
         {
+            Order o0;
+            SetCourse(ship, turn, pitch, roll, speed, Orders.TryGetValue(ship, out o0) ? o0.Lateral : 0f);
+        }
+
+        internal static void SetCourse(GalaxyEncounterShip ship, float turn, float pitch, float roll, float speed, float lateral)
+        {
             var o = GetOrCreateOrder(ship);
+            if (Inertia.On)
+            {
+                // signed thrust: Retro down to -RetroShare x R; lateral within its limit; both inside one budget
+                Inertia.ClampThrust(ship, ref speed, ref lateral);
+                o.Speed = speed;
+                o.Lateral = lateral;
+                float il = CourseLimit(ship, o.Speed);
+                o.Turn = Mathf.Clamp(turn, -il, il);
+                o.Pitch = Mathf.Clamp(pitch, -il, il);
+                o.Roll = Mathf.Clamp(roll, -il, il);
+                Vector3 ie, iv;
+                Quaternion ir;
+                Inertia.CourseEnd(o.Start, o.StartRot, o.StartVelocity, o.Turn, o.Pitch, o.Roll, o.Speed, o.Lateral, Inertia.Cap(ship), out ie, out ir, out iv);
+                o.Destination = ie;
+                o.EndRot = ir;
+                o.EndVelocity = iv;
+                o.Facing = Flat(ir * Vector3.forward);
+                o.Confirmed = false;
+                return;
+            }
             o.Speed = Mathf.Clamp(speed, 0f, Range(ship));
             float lim = CourseLimit(ship, o.Speed);
             o.Turn = Mathf.Clamp(turn, -lim, lim);
@@ -280,6 +313,25 @@ namespace TacticalCombat
             Order o;
             if (!Orders.TryGetValue(ship, out o)) o = GetOrCreateOrder(ship);
             GalaxyEncounterShip blocker;
+            if (Inertia.On)
+            {
+                // Collisions (Inertia.md): own ships keep the ban; pure drift is always allowed (a ship always has a
+                // legal order); against enemies (only their current positions are known) it is a warning.
+                bool drift = Mathf.Abs(o.Speed) < 0.01f && Mathf.Abs(o.Lateral) < 0.01f && Mathf.Abs(o.Turn) < 0.01f && Mathf.Abs(o.Pitch) < 0.01f && Mathf.Abs(o.Roll) < 0.01f;
+                if (!drift)
+                {
+                    var all = EnvelopeObstacles(ship);
+                    var own = new List<Spacing.Obstacle>();
+                    var enemies = new List<Spacing.Obstacle>();
+                    foreach (var ob in all) (isPlayerRef(ob.Ship) ? own : enemies).Add(ob);
+                    if (!Spacing.IsClear(ship, o.Destination, own, out blocker))
+                        return "Too close to one of your ships at the end of that course (drifting without thrust is always allowed)";
+                    if (!Spacing.IsClear(ship, o.Destination, enemies, out blocker))
+                        WeaponPlanning.Feedback("Warning: that course ends inside an enemy ship's envelope (where it is now): a collision is likely");
+                }
+                o.Confirmed = true;
+                return null;
+            }
             if ((o.Destination - o.Start).sqrMagnitude > 0.01f && !Spacing.IsClear(ship, o.Destination, EnvelopeObstacles(ship), out blocker))
                 return "Too close to another ship at the end of that course";
             o.Confirmed = true;
@@ -441,7 +493,7 @@ namespace TacticalCombat
             MottoBanner.Clear();
             SquadronUi.Clear();
             GameTooltip.ClearCache();
-            SquadronUnitsVisual.Clear();
+            SquadronUnitsVisual.Clear(); SquadronAttackVisual.Clear(); BattleEventGuard.Clear();
             PlanGhosts.Clear();
             freeCameraPending = true;
             Selected = null;
@@ -486,9 +538,10 @@ namespace TacticalCombat
                 Emp.ClearBattle();
                 RepairBots.ClearBattle();
                 EnemyEscorts.Clear();
+                EnemyPacks.Clear();
                 ShipMods.Clear();
                 GameTooltip.ClearCache();
-                SquadronUnitsVisual.Clear();
+                SquadronUnitsVisual.Clear(); SquadronAttackVisual.Clear(); BattleEventGuard.Clear();
                 freeCameraPending = true;
                 Selected = null;
                 SelectedEnemy = null;
@@ -600,6 +653,15 @@ namespace TacticalCombat
                     Start = ship.Position, StartFacing = Forward(ship), StartRot = ship.Rotation,
                     Destination = ship.Position, Facing = Forward(ship), EndRot = ship.Rotation,
                 };
+                if (Inertia.On)
+                {
+                    // true start pose (no visual roll); no thrust yet: the course is the drift
+                    Inertia.StartPose(ship, out o.Start, out o.StartRot);
+                    o.StartFacing = o.Facing = Flat(o.StartRot * Vector3.forward);
+                    o.EndRot = o.StartRot;
+                    o.StartVelocity = o.EndVelocity = Inertia.Velocity(ship);
+                    o.Destination = o.Start + o.StartVelocity;
+                }
                 Orders[ship] = o;
             }
             return o;
@@ -651,6 +713,7 @@ namespace TacticalCombat
                   .Append(o.Confirmed ? " confirmed" : " NOT confirmed (holds)")
                   .Append(" turn ").Append(o.Turn.ToString("0")).Append(" pitch ").Append(o.Pitch.ToString("0")).Append(" tilt ").Append(o.Roll.ToString("0"))
                   .Append(" speed ").Append(o.Speed.ToString("0")).Append("/").Append(Range(s).ToString("0"))
+                  .Append(Inertia.On && Mathf.Abs(o.Lateral) >= 0.5f ? " lateral " + o.Lateral.ToString("0") : "")
                   .Append(" from ").Append(o.Start.ToString("F1"))
                   .Append(" to ").Append(o.Destination.ToString("F1")).AppendLine();
             }
@@ -688,6 +751,7 @@ namespace TacticalCombat
               .Append(" (client clock ").Append(ClientReplay.Active.CurrentTime.ToString("F2")).AppendLine(")");
             Squads.Prune();
             EnemyEscorts.PairOnce();
+            EnemyPacks.FormOnce(); // after the escorts: escorts are never taken into packs
             Emp.CommitPhase = phase;
             try
             {
@@ -696,6 +760,18 @@ namespace TacticalCombat
                 ulong capitalGuid;
                 if (Squads.IsEscort(s, out capitalGuid)) continue; // escorts follow their capital, added below
                 Order o;
+                if (Inertia.On)
+                {
+                    // no confirmed course: no thrust, no turn, the ship drifts on
+                    bool go = Orders.TryGetValue(s, out o) && o.Confirmed;
+                    sb.Append("  ship ").Append(s.EncounterShip.ShipGUID).Append(go ? " course" : " drifts").AppendLine();
+                    Vector3 ip;
+                    Quaternion ir;
+                    Inertia.StartPose(s, out ip, out ir);
+                    Inertia.Commit(s, t0, t1, go ? o.Start : ip, go ? o.StartRot : ir,
+                                   go ? o.Turn : 0f, go ? o.Pitch : 0f, go ? o.Roll : 0f, go ? o.Speed : 0f, go ? o.Lateral : 0f, sb);
+                    continue;
+                }
                 Vector3 start = s.Position;
                 Quaternion startRot = s.Rotation;
                 Vector3 dest = start;
@@ -709,6 +785,7 @@ namespace TacticalCombat
             }
             Squads.CommitEscorts(t0, t1, sb);
             EnemyAI.PlanTurn(t0, t1, sb);
+            Collisions.Resolve(t0, t1, sb); // Inertia only: every path of the turn is known now
             }
             finally { Emp.CommitPhase = -1; }
             Plugin.Log.LogInfo(sb.ToString().TrimEnd());
@@ -740,7 +817,7 @@ namespace TacticalCombat
             }
             Order o;
             if (Orders.TryGetValue(s, out o)) { pos = o.Destination; facing = o.Facing; }
-            else { pos = s.Position; facing = Forward(s); }
+            else { pos = Inertia.On ? s.Position + Inertia.Velocity(s) : s.Position; facing = Forward(s); }
         }
 
         private static void LogShipPositions()
@@ -793,6 +870,7 @@ namespace TacticalCombat
             if (!IsActive || cam == null || cam != OverlayCamera()) return;
             if (!EnsureMaterial()) return;
             HitchMonitor.Begin();
+            drawCam = cam;
             try { DrawOverlay(); }
             finally { HitchMonitor.End(HitchMonitor.Draw); }
         }
@@ -814,6 +892,7 @@ namespace TacticalCombat
                 return;
             }
             long dm = HitchMonitor.Mem(); // allocation by part ("draw: ..." in the ALLOC log lines)
+            bool scanView = Inertia.On && InScanView();
             GL.Begin(GL.LINES);
             foreach (var s in OwnShips())
             {
@@ -822,7 +901,6 @@ namespace TacticalCombat
                 Vector3 start = hasOrder ? o.Start : s.Position;
                 Vector3 startFacing = hasOrder ? o.StartFacing : Forward(s);
                 bool sel = IsSelected(s) && SquadronUi.Selected == null;
-                float turn = MaxTurn(s);
                 ulong capitalOfThis;
                 if (Squads.IsEscort(s, out capitalOfThis))
                 {
@@ -835,6 +913,11 @@ namespace TacticalCombat
                 {
                     // current facing
                     Line(start, start + startFacing * 8f, new Color(1f, 1f, 1f, 0.5f));
+                }
+                if (Inertia.On)
+                {
+                    InertiaHud.DriftLine(s, hasOrder ? o : null, sel);
+                    if (!sel && scanView) InertiaHud.NextTurnLine(s, hasOrder ? o : null); // two turns of ghosts in the tactical view
                 }
                 if (hasOrder && (o.Destination - start).sqrMagnitude > 0.01f)
                 {
@@ -851,6 +934,7 @@ namespace TacticalCombat
                     Stalk(so2.Destination, so2.Confirmed ? new Color(1f, 0.85f, 0.35f, 0.45f) : new Color(1f, 0.85f, 0.35f, 0.25f));
             }
             foreach (var e in WeaponPlanning.EnemyShips()) Stalk(e.Position, new Color(1f, 0.45f, 0.4f, 0.28f));
+            Retreat.DrawLine(); // the striped retreat line where the camera or an own ship is near it
             HitchMonitor.Add("draw: orders and stalks", ref dm);
             // weapon arcs at the selected ship's planned end pose, target lines, enemy markers
             Squads.DrawLinks();
@@ -1065,6 +1149,34 @@ namespace TacticalCombat
         }
 
         internal static void DrawLine(Vector3 a, Vector3 b, Color c) { Line(a, b, c); }
+
+        private static Camera drawCam; // the camera of the overlay being drawn
+        internal static Camera DrawCamera { get { return drawCam; } }
+
+        /// <summary>Every ship of the battle on screen, alive or not (null without a battle).</summary>
+        internal static List<GalaxyEncounterShip> AllShips() { var ge = ClientReplay.Active; return ge != null ? shipsRef(ge) : null; }
+
+        /// <summary>
+        /// A line 'px' pixels wide on screen (inside a GL.LINES block): parallel 1-pixel lines a pixel apart, offset
+        /// across the line as the camera sees it. Falls back to one line without a camera.
+        /// </summary>
+        internal static void DrawWideLine(Vector3 a, Vector3 b, Color c, float px)
+        {
+            var cam = drawCam;
+            int n = Mathf.Max(1, Mathf.RoundToInt(px));
+            if (cam == null || n == 1) { Line(a, b, c); return; }
+            Vector3 sa = cam.WorldToScreenPoint(a), sb = cam.WorldToScreenPoint(b);
+            if (sa.z <= 0.01f || sb.z <= 0.01f) { Line(a, b, c); return; } // behind the camera: no screen offset
+            Vector2 d = new Vector2(sb.x - sa.x, sb.y - sa.y);
+            if (d.sqrMagnitude < 1e-4f) { Line(a, b, c); return; }
+            d.Normalize();
+            Vector3 perp = new Vector3(-d.y, d.x, 0f);
+            for (int i = 0; i < n; i++)
+            {
+                float k = i - (n - 1) * 0.5f;
+                Line(cam.ScreenToWorldPoint(sa + perp * k), cam.ScreenToWorldPoint(sb + perp * k), c);
+            }
+        }
         internal static void DrawSoftLine(Vector3 a, Vector3 b, Color c, float halfWidth) { SoftLine(a, b, c, halfWidth); }
         internal static void DrawCircle(Vector3 center, float radius, Color c, int segments) { Circle(center, radius, c, segments); }
         internal static void DrawWedge(Vector3 center, Vector3 facing, float radius, float halfAngle, Color c) { Wedge(center, facing, radius, halfAngle, c); }
@@ -1151,6 +1263,7 @@ namespace TacticalCombat
         {
             float h = Vector3.Distance(o.Start, o.Destination) / 3f;
             Vector3 p0 = o.Start, p1 = o.Start + (o.StartRot * Vector3.forward) * h, p2 = o.Destination - (o.EndRot * Vector3.forward) * h, p3 = o.Destination;
+            if (Inertia.On) { p1 = o.Start + o.StartVelocity / 3f; p2 = o.Destination - o.EndVelocity / 3f; } // the parabola flown
             float v = 1f - u;
             return v * v * v * p0 + 3f * v * v * u * p1 + 3f * v * u * u * p2 + u * u * u * p3;
         }
@@ -1191,6 +1304,17 @@ namespace TacticalCombat
             Vector3 start = o != null ? o.Start : s.Position;
             Quaternion rot = o != null ? o.StartRot : s.Rotation;
             float full = Range(s);
+            if (Inertia.On)
+            {
+                // reach envelope around the drift point: full thrust, and the chosen thrust (Retro too) when it differs
+                Vector3 v0 = o != null ? o.StartVelocity : Inertia.Velocity(s);
+                float lat = o != null ? o.Lateral : 0f;
+                bool side = Mathf.Abs(lat) >= 0.5f;
+                bool picked = o != null && Mathf.Abs(o.Speed) >= 0.5f && (o.Speed < full - 0.5f || side);
+                if (picked) EnvelopeSurface(start, rot, s, full, new Color(c.r, c.g, c.b, c.a * 0.45f), false, false, v0, 0f);
+                EnvelopeSurface(start, rot, s, picked ? o.Speed : full, c, fill, true, v0, picked ? lat : 0f);
+                return;
+            }
             bool chosen = o != null && o.Speed >= TacticalMotion.InPlaceDistance && o.Speed < full - 0.5f;
             if (chosen) EnvelopeSurface(start, rot, s, full, new Color(c.r, c.g, c.b, c.a * 0.45f), false, false); // maximum range
             EnvelopeSurface(start, rot, s, chosen ? o.Speed : full, c, fill, true);
@@ -1199,15 +1323,29 @@ namespace TacticalCombat
         /// <summary>One envelope surface: the course ends at distance 'speed' within the turn and pitch limits (GL.QUADS).</summary>
         private static void EnvelopeSurface(Vector3 start, Quaternion rot, GalaxyEncounterShip s, float speed, Color c, bool fill, bool levelLine)
         {
-            if (speed <= 0.01f) return;
+            EnvelopeSurface(start, rot, s, speed, c, fill, levelLine, Vector3.zero, 0f);
+        }
+
+        /// <summary>As above; Inertia: 'speed' is the thrust, the ends come from the velocity 'v0' and the cone starts at the drift point.</summary>
+        private static void EnvelopeSurface(Vector3 start, Quaternion rot, GalaxyEncounterShip s, float speed, Color c, bool fill, bool levelLine, Vector3 v0, float lateral)
+        {
+            bool inertia = Inertia.On;
+            if (inertia ? Mathf.Abs(speed) <= 0.01f : speed <= 0.01f) return;
             float lim = CourseLimit(s, speed);
+            float cap = inertia ? Inertia.Cap(s) : 0f;
             const int n = 10;
             for (int i = 0; i <= n; i++)
                 for (int j = 0; j <= n; j++)
                 {
                     Quaternion r;
-                    CourseEnd(start, rot, -lim + 2f * lim * i / n, -lim + 2f * lim * j / n, speed, out envelope[i, j], out r);
+                    if (inertia)
+                    {
+                        Vector3 v1;
+                        Inertia.CourseEnd(start, rot, v0, -lim + 2f * lim * i / n, -lim + 2f * lim * j / n, 0f, speed, lateral, cap, out envelope[i, j], out r, out v1);
+                    }
+                    else CourseEnd(start, rot, -lim + 2f * lim * i / n, -lim + 2f * lim * j / n, speed, out envelope[i, j], out r);
                 }
+            if (inertia) start += v0; // the cone's apex: the drift point
             if (fill)
             {
                 Color f = new Color(c.r, c.g, c.b, 0.15f);

@@ -19,7 +19,8 @@ namespace TacticalCombat
     ///    squadron; damage to the bomber is taken by its escorts first (shared health pool).
     ///  - Recall: fly back to the carrier and dock.
     /// Every squadron (both sides) flies at most FighterRange / BomberRange per phase.
-    /// Enemy squadrons keep the game's AI.
+    /// Enemy squadrons are run the same way (AiManaged): in the hangar until the mod's enemy AI (EnemySquadrons) orders
+    /// them out; with EnemySquadronsByMod off they keep the game's AI.
     /// </summary>
     internal static class SquadronControl
     {
@@ -51,6 +52,13 @@ namespace TacticalCombat
         internal static readonly Dictionary<ulong, Order> Orders = new Dictionary<ulong, Order>();
         /// <summary>Player squadron GUIDs (registered by the client).</summary>
         internal static readonly HashSet<ulong> Controlled = new HashSet<ulong>();
+        /// <summary>AI squadrons the mod runs the same way (hangar, orders from EnemySquadrons), registered by the server.</summary>
+        internal static readonly HashSet<ulong> AiManaged = new HashSet<ulong>();
+
+        /// <summary>Run by the mod's orders (the player's, or the enemy AI's): hangar, launch, flight, missions restricted.</summary>
+        internal static bool Managed(ulong squadron) { return Controlled.Contains(squadron) || AiManaged.Contains(squadron); }
+
+        internal static bool AiSquadrons { get { return aiSquadrons == null || aiSquadrons.Value; } }
         private static readonly Dictionary<ulong, State> states = new Dictionary<ulong, State>();
         /// <summary>Docked / launched history per squadron (simulation time, docked) for the client replay.</summary>
         private static readonly Dictionary<ulong, List<KeyValuePair<double, bool>>> history = new Dictionary<ulong, List<KeyValuePair<double, bool>>>();
@@ -59,8 +67,20 @@ namespace TacticalCombat
         private static ConfigEntry<float> fighterRange, bomberRange, guardRadius, dockDistance, guardFlakInterval, guardFlakDamage;
         private static ConfigEntry<int> maxGuards;
         private static ConfigEntry<float> selfFlakRadius, orbitRadius;
-        private static ConfigEntry<bool> fightersAttackShips;
+        private static ConfigEntry<bool> fightersAttackShips, aiSquadrons;
         private static ConfigEntry<float> dogfightRange, dogfightInterval;
+        private static ConfigEntry<float> squadronSpacing;
+        private static ConfigEntry<int> attackVolleys;
+
+        /// <summary>Launched squadrons keep this far apart (no collisions, only a push while the mod flies them).</summary>
+        internal static float SquadronSpacing { get { return squadronSpacing != null ? Mathf.Max(0f, squadronSpacing.Value) : 10f; } }
+
+        /// <summary>Volleys the client draws per squadron attack on a ship (1 = vanilla).</summary>
+        internal static int AttackVolleys { get { return attackVolleys != null ? Mathf.Clamp(attackVolleys.Value, 1, 6) : 3; } }
+
+        // launched squadrons (both sides) at their last update: the spacing push looks at these
+        private struct Spot { public Vector3 P; public double T; }
+        private static readonly Dictionary<ulong, Spot> spots = new Dictionary<ulong, Spot>();
 
         /// <summary>Off by default: the attack priority list and attack orders are for bombers only. The code paths for
         /// fighters exist (UI slots, orders, server priorities) and are switched on by this setting.</summary>
@@ -82,8 +102,8 @@ namespace TacticalCombat
 
         /// <summary>Guards a ship may have: MaxGuardsPerShip on small hulls, 2 more per size class above (medium +2, large +4, huge +6).</summary>
         internal static int MaxGuardsFor(GalaxyEncounterShip ship) { return MaxGuardsPerShip + 2 * (ship != null ? Planning.SizeClass(ship) : 0); }
-        internal static float FighterRange { get { return Mathf.Max(10f, fighterRange.Value); } }
-        internal static float BomberRange { get { return Mathf.Max(10f, bomberRange.Value); } }
+        internal static float FighterRange { get { return Mathf.Max(10f, fighterRange.Value) * Inertia.Arena; } }
+        internal static float BomberRange { get { return Mathf.Max(10f, bomberRange.Value) * Inertia.Arena; } }
         internal static float GuardRadius { get { return Mathf.Max(10f, guardRadius.Value); } }
         private static float phaseDuration = 15f;
         internal static float PhaseDuration { get { return phaseDuration; } }
@@ -102,6 +122,9 @@ namespace TacticalCombat
             dogfightRange = config.Bind("Squadrons", "DogfightRange", 40f, "Fighters and repair bots ordered onto an enemy squadron shoot at it from within this distance.");
             dogfightInterval = config.Bind("Squadrons", "DogfightInterval", 2f, "Seconds between two shots of a squadron at the enemy squadron it was ordered to attack (an enemy fighter squadron shoots back as often).");
             selfFlakRadius = config.Bind("Squadrons", "FighterFlakRadius", 50f, "Fighters that are not guarding a ship shoot down missiles and boarding pods within this distance of themselves.");
+            squadronSpacing = config.Bind("Squadrons", "SquadronSpacing", 10f, "Launched squadrons keep at least this far apart while the mod flies them (approach, move, recall, guard spots). They never collide; they only push apart. 0 = off.");
+            attackVolleys = config.Bind("Squadrons", "AttackVolleys", 3, "Visual only: each squadron attack on a ship is drawn as this many volleys spread over the time until its next attack, each fired by half of its guns. 1 = the game's single volley. Damage is unchanged.");
+            aiSquadrons = config.Bind("Squadrons", "EnemySquadronsByMod", true, "Enemy squadrons start in their carrier's hangar like the player's and take orders from the mod's enemy AI each battle turn (fighters guard ships or bombers, or hunt launched player squadrons; bombers attack; repair bots repair). Off: the game's own squadron AI.");
         }
 
         internal static void Clear()
@@ -109,10 +132,12 @@ namespace TacticalCombat
             Orders.Clear();
             Priorities.Clear();
             Controlled.Clear();
+            AiManaged.Clear();
             humanGroups.Clear();
             states.Clear();
             history.Clear();
             samples.Clear();
+            spots.Clear();
             lostSquadrons.Clear();
             AttackRuns.Clear();
             Stealth.Clear();
@@ -300,7 +325,7 @@ namespace TacticalCombat
             // __state: the mod moved the squadron itself this tick (hangar, move, recall)
             private static void Postfix(BattleSimulationModule_Squadron __instance, BattleSimulation simulation, bool __state)
             {
-                if (!IsTactical(simulation) || !Controlled.Contains(__instance.EncounterEntityGUID)) return;
+                if (!IsTactical(simulation) || !Managed(__instance.EncounterEntityGUID)) return;
                 RecordSample(__instance, simulation.CurrentTime, __state || IsDocked(__instance.EncounterEntityGUID));
             }
 
@@ -333,7 +358,14 @@ namespace TacticalCombat
                     ulong guid = __instance.EncounterEntityGUID;
                     // every squadron that is not destroyed: squadrons in a hangar can still be "Inactive" (the game
                     // only makes them "Alive" when their carrier's spawn completes), and those were left to the game
-                    if (!Mine(__instance, simulation) || Gone(__instance.Status)) return true;
+                    if (!Mine(__instance, simulation))
+                    {
+                        // the enemy AI's squadrons: the same hangar and orders, given by EnemySquadrons
+                        if (!AiSquadrons) return true;
+                        if (!Gone(__instance.Status) && AiManaged.Add(guid))
+                            Plugin.Log.LogInfo(Phase0Logging.Stamp() + " SQUADRON " + guid + " (enemy) run by the mod: hangar until the enemy AI orders it out");
+                    }
+                    if (Gone(__instance.Status)) return true;
                     var st = StateOf(guid);
                     if (!st.Seen)
                     {
@@ -367,7 +399,8 @@ namespace TacticalCombat
                         StopMissions(__instance); // no order any more: back to the hangar
                     }
 
-                    if (st.Docked) { Pin(__instance); return false; }
+                    if (st.Docked) { spots.Remove(guid); Pin(__instance); return false; }
+                    spots[guid] = new Spot { P = __instance.Position, T = simulation.CurrentTime };
                     bool bot = RepairBots.IsBot(__instance);
                     if (!IsBomber(__instance) && !bot && kind != Kind.Guard)
                         GuardFlak(__instance, simulation, st, __instance, FighterFlakRadius);
@@ -411,6 +444,13 @@ namespace TacticalCombat
                                 var be = target as BattleSimulationEntity;
                                 Plugin.Log.LogInfo(Phase0Logging.Stamp() + " SQUADRON " + guid + " target " + order.Target +
                                                    (target == null ? " not found" : " is " + (be != null ? be.Status.ToString() : target.GetType().Name)) + ": holding");
+                                SetOrder(guid, Kind.Move, 0, __instance.Position);
+                                return false;
+                            }
+                            if (kind == Kind.Attack && target is BattleSimulationModule_Squadron && IsDocked(order.Target))
+                            {
+                                // the squadron it was hunting went back into its hangar: hold here (out of reach in there)
+                                Plugin.Log.LogInfo(Phase0Logging.Stamp() + " SQUADRON " + guid + " target squadron " + order.Target + " docked: holding");
                                 SetOrder(guid, Kind.Move, 0, __instance.Position);
                                 return false;
                             }
@@ -795,9 +835,9 @@ namespace TacticalCombat
             try
             {
                 var tags = e.SimulationObject.Tags;
-                if (tags.Contains("ShipSizeHuge") || tags.Contains("ShipSizeJuggernaut")) return 3;
-                if (tags.Contains("ShipSizeLarge")) return 2;
-                if (tags.Contains("ShipSizeMedium")) return 1;
+                if (tags.Contains(TagNames.ShipSizeHuge) || tags.Contains(TagNames.ShipSizeJuggernaut)) return 3;
+                if (tags.Contains(TagNames.ShipSizeLarge)) return 2;
+                if (tags.Contains(TagNames.ShipSizeMedium)) return 1;
             }
             catch { }
             return 0;
@@ -812,8 +852,38 @@ namespace TacticalCombat
             Vector3 d = point - p;
             float step = speed * (float)dt;
             if (d.magnitude <= step) p = point; else p += d.normalized * step;
+            p += SpacingPush(sq.EncounterEntityGUID, p, d, step, now);
             if (d.sqrMagnitude > 0.01f) sq.SetRotation(Quaternion.LookRotation(new Vector3(d.x, 0f, d.z).sqrMagnitude > 0.001f ? new Vector3(d.x, 0f, d.z) : Vector3.forward));
             sq.SetPosition(p);
+        }
+
+        /// <summary>
+        /// Push away from every other launched squadron closer than SquadronSpacing: half the overlap (the other one
+        /// takes the other half), at most one step per tick so it is a drift, never a jump. Two squadrons on exactly
+        /// the same spot split sideways to their course, by GUID.
+        /// </summary>
+        private static Vector3 SpacingPush(ulong guid, Vector3 p, Vector3 course, float step, double now)
+        {
+            float sep = SquadronSpacing;
+            if (sep <= 0f || step <= 0f) return Vector3.zero;
+            Vector3 push = Vector3.zero;
+            foreach (var kv in spots)
+            {
+                if (kv.Key == guid || now - kv.Value.T > 1.0) continue;
+                Vector3 away = p - kv.Value.P;
+                float dist = away.magnitude;
+                if (dist >= sep) continue;
+                Vector3 dir;
+                if (dist > 0.01f) dir = away / dist;
+                else
+                {
+                    Vector3 side = Vector3.Cross(Vector3.up, course.sqrMagnitude > 0.01f ? course.normalized : Vector3.forward);
+                    dir = guid > kv.Key ? side : -side;
+                }
+                push += dir * (sep - dist) * 0.5f;
+            }
+            float m = push.magnitude;
+            return m > step ? push * (step / m) : push;
         }
 
         /// <summary>Our own "go to a point" motion: reported as the game's GoTo intention with a destination.</summary>
@@ -841,7 +911,7 @@ namespace TacticalCombat
         private static Order ControlledOrder(IBattleSimulationEntity squadron)
         {
             var sq = squadron as BattleSimulationModule_Squadron;
-            if (sq == null || !Controlled.Contains(sq.EncounterEntityGUID)) return null;
+            if (sq == null || !Managed(sq.EncounterEntityGUID)) return null;
             return OrderOf(sq.EncounterEntityGUID);
         }
 

@@ -13,6 +13,12 @@ namespace TacticalCombat
     ///    slots and in the core section (applied to each hit, HonorificEffects.AddDamage); needs its twin empty.
     ///  - Squadron Relay Array (medium and large hulls, tiers 1-3): +20/30/40 % movement range per turn for the
     ///    ship's own squadrons; needs its twin support slot empty.
+    ///  - Retrothrusters (tiers 1-2): +0.1 / 0.2 R strongest Retro thrust under Inertia (Inertia.RetroShareOf); needs
+    ///    its twin support slot empty. No effect in Classic.
+    ///  - Lateral Thrusters (tiers 1-2): +0.1 / 0.2 R strongest lateral thrust under Inertia (Inertia.LateralShareOf);
+    ///    needs its twin support slot empty. No effect in Classic.
+    ///  - Ram Prow (weapon slot + twin, front-facing slots, tiers 1-3) and Strengthened Superstructure (defence slot
+    ///    + twin, tiers 0-3): collision protection and damage under Inertia (Collisions). No effect in Classic.
     ///  - Small hangar: its squadrons cannot be launched if the twin weapon slot holds a module.
     /// Bonuses from these modules add to escort-module bonuses.
     /// </summary>
@@ -20,8 +26,9 @@ namespace TacticalCombat
     {
         internal class Info
         {
-            public int RangePct, MovePct, TurnDeg, BroadsidePct, OverchargePct, SquadRangePct, ForwardPct;
-            public bool TurnBlocked, BroadsideBlocked, OverchargeBlocked, RangeBlocked, SquadRelayBlocked, ForwardBlocked;
+            public int RangePct, MovePct, TurnDeg, BroadsidePct, OverchargePct, SquadRangePct, ForwardPct, RetroPct, LateralPct, RamDeg, RamPct, SuperPermille;
+            public bool TurnBlocked, BroadsideBlocked, OverchargeBlocked, RangeBlocked, SquadRelayBlocked, ForwardBlocked, RetroBlocked, LateralBlocked, RamBlocked, RamNotFront, SuperBlocked;
+            public bool HasRam { get { return RamDeg > 0; } }
             public readonly List<Module> Modules = new List<Module>();          // combat modules fitted
             public readonly HashSet<Module> BlockedHangars = new HashSet<Module>(); // small hangars with an occupied twin
             public readonly List<Module> SmallHangars = new List<Module>();
@@ -79,6 +86,23 @@ namespace TacticalCombat
                             case "Turn":
                                 if (EscortAuras.TwinOccupied(ship, section, m)) info.TurnBlocked = true;
                                 else info.TurnDeg = System.Math.Max(info.TurnDeg, v);
+                                break;
+                            case "Ram":
+                                if (!Emp.IsFront(m.Slot != null ? m.Slot.Definition : null)) info.RamNotFront = true;
+                                else if (EscortAuras.TwinOccupied(ship, section, m)) info.RamBlocked = true;
+                                else if (v > info.RamDeg) { info.RamDeg = v; info.RamPct = k.Values2[tier]; }
+                                break;
+                            case "Superstructure":
+                                if (EscortAuras.TwinOccupied(ship, section, m)) info.SuperBlocked = true;
+                                else info.SuperPermille = System.Math.Max(info.SuperPermille, v);
+                                break;
+                            case "Lateral":
+                                if (EscortAuras.TwinOccupied(ship, section, m)) info.LateralBlocked = true;
+                                else info.LateralPct = System.Math.Max(info.LateralPct, v);
+                                break;
+                            case "Retro":
+                                if (EscortAuras.TwinOccupied(ship, section, m)) info.RetroBlocked = true;
+                                else info.RetroPct = System.Math.Max(info.RetroPct, v);
                                 break;
                             case "Overcharge":
                                 if (EscortAuras.TwinOccupied(ship, section, m)) info.OverchargeBlocked = true;
@@ -144,6 +168,21 @@ namespace TacticalCombat
             return core || Emp.IsFront(w.SlotDefinition) ? info.ForwardPct / 100f : 0f;
         }
 
+        /// <summary>Retrothrusters: extra Retro thrust as a share of R (0.1 = -0.1 R more); used under Inertia only.</summary>
+        internal static float RetroBonus(GalaxyEncounterShip s) { return Of(ShipOf(s)).RetroPct / 100f; }
+
+        /// <summary>Lateral Thrusters: extra lateral thrust as a share of R (0.1 = 0.1 R more); used under Inertia only.</summary>
+        internal static float LateralBonus(GalaxyEncounterShip s) { return Of(ShipOf(s)).LateralPct / 100f; }
+
+        /// <summary>Ram Prow: extra front arc (degrees) for collisions; 0 without a working Ram Prow.</summary>
+        internal static float RamArc(GalaxyEncounterShip s) { return Of(ShipOf(s)).RamDeg; }
+
+        /// <summary>Ram Prow: extra collision damage dealt by a front hit (0.2 = +20%).</summary>
+        internal static float RamDamage(GalaxyEncounterShip s) { return Of(ShipOf(s)).RamPct / 100f; }
+
+        /// <summary>Strengthened Superstructure: collision damage taken reduction (0.25 = -25%).</summary>
+        internal static float Superstructure(GalaxyEncounterShip s) { return Of(ShipOf(s)).SuperPermille / 1000f; }
+
         /// <summary>Extra turn angle in degrees.</summary>
         internal static float TurnDegrees(GalaxyEncounterShip s) { return Of(ShipOf(s)).TurnDeg; }
 
@@ -158,16 +197,27 @@ namespace TacticalCombat
             return false;
         }
 
-        private static bool IsWeaponSlotModule(ModuleDefinition m)
+        /// <summary>A regular defence slot (not one of the sector defence slots, which feed the sector pools).</summary>
+        private static bool IsDefenseSlot(SlotDefinition slot)
+        {
+            var cats = slot.RestrictedModuleCategories;
+            if (cats == null) return false;
+            bool defense = false;
+            foreach (var c in cats) if (c == ModuleCategory.Defense) defense = true;
+            return defense && !slot.Name.ToString().StartsWith(HullRulesXml.SectorSlotPrefix);
+        }
+
+        private static ShipModsXml.Kind SlotKind(ModuleDefinition m)
         {
             ShipModsXml.Kind k; int tier;
-            return m != null && ShipModsXml.Parse(m.Name.ToString(), out k, out tier) && k.WeaponSlot;
+            return m != null && ShipModsXml.Parse(m.Name.ToString(), out k, out tier) && (k.WeaponSlot || k.DefenseSlot) ? k : null;
         }
 
         private static void Rebind(SlotDefinition slot, ModuleDefinition module, Amplitude.Unity.Framework.PrerequisiteContext context, ref bool result)
         {
-            if (!IsWeaponSlotModule(module)) return;
-            result = IsWeaponSlot(slot) && Amplitude.Unity.Framework.PrerequisiteHelper.CheckPrerequisites(context, slot);
+            var k = SlotKind(module);
+            if (k == null) return;
+            result = (k.WeaponSlot ? IsWeaponSlot(slot) : IsDefenseSlot(slot)) && Amplitude.Unity.Framework.PrerequisiteHelper.CheckPrerequisites(context, slot);
         }
 
         [HarmonyPatch(typeof(SlotDefinition), nameof(SlotDefinition.CanModuleBeBound))]

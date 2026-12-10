@@ -69,6 +69,11 @@ namespace TacticalCombat
                 // Invader when it carries crew modules, as the game's own Protector role does
                 bool roleKnown = TeachSupportRole(harmony, snapshot);
                 if (roleKnown && aiAssembly != null) AiEscortClass.Patch(harmony, aiAssembly);
+                if (aiAssembly != null) AiComposition.Patch(harmony, aiAssembly);
+                if (aiAssembly != null) AiPackLead.Patch(harmony, aiAssembly);
+                if (aiAssembly != null) AiVariants.Patch(harmony, aiAssembly);
+                if (aiAssembly != null) AiFleetLog.Patch(harmony, aiAssembly);
+                if (aiAssembly != null) AiLogFilter.Patch(harmony, aiAssembly);
                 // fallback only if that failed: the AI then warns (with a stack trace) every time it meets the role
                 if (!roleKnown && diag != null)
                 {
@@ -77,8 +82,14 @@ namespace TacticalCombat
                     if (one != null) harmony.Patch(one, prefix: new HarmonyMethod(typeof(AiModules), nameof(QuietOne)));
                     if (many != null) harmony.Patch(many, prefix: new HarmonyMethod(typeof(AiModules), nameof(QuietMany)));
                 }
-                var gen = upgrade != null ? AccessTools.Method(upgrade, "GenerateDecision") : null;
-                if (gen != null) harmony.Patch(gen, prefix: new HarmonyMethod(typeof(AiModules), nameof(BeforeUpgrade)));
+                if (snapshot != null) slotNamesOf = Getter<string[]>(snapshot, "SlotNames");
+                var gen = upgrade != null && slotNamesOf != null ? AccessTools.Method(upgrade, "GenerateDecision") : null;
+                if (gen != null)
+                {
+                    harmony.Patch(gen, prefix: new HarmonyMethod(typeof(AiModules), nameof(BeforeUpgrade)),
+                                  transpiler: new HarmonyMethod(typeof(AiModules), nameof(UpgradeSlotNames)),
+                                  finalizer: new HarmonyMethod(typeof(AiModules), nameof(AfterUpgrade)));
+                }
                 else Plugin.Log.LogWarning("AiModules: UpgradeShipDesign.GenerateDecision not found; the AI may keep asking for redesigns");
                 patched = true;
                 Plugin.Log.LogInfo("AiModules: AI ship design patched (escort modules in the support lists)");
@@ -117,7 +128,20 @@ namespace TacticalCombat
                     var pt = Traverse.Create(pat);
                     if (pt.Property("Model").GetValue<uint>() == model) { wish = pt.Property("ModuleNames").GetValue<string[]>(); break; }
                 }
-                if (wish == null || wish.Length != actual.Length) return true;
+                if (wish == null) return true;
+                if (wish.Length != actual.Length)
+                {
+                    // a design saved with an older slot layout of its hull (e.g. before the top and bottom sector
+                    // defence slots, v0.24.0): the AI's wish is laid out on the current hull, so vanilla gave up with a
+                    // warning every pass and never upgraded it. Compared against an empty layout of the wish's length,
+                    // the AI orders the upgrade, which builds the new revision on the current hull layout.
+                    olderLayout = new string[wish.Length];
+                    for (int i = 0; i < olderLayout.Length; i++) olderLayout[i] = string.Empty;
+                    bool first;
+                    lock (olderLayoutLogged) first = olderLayoutLogged.Add(model);
+                    if (first) Plugin.Log.LogInfo("AiModules: AI design model " + model + " has an older slot layout (" + actual.Length + " slots, hull now " + wish.Length + "): upgrade allowed");
+                    return true;
+                }
                 if (!SameAfterCleanup(wish, actual)) return true;
                 upgradesSkipped++;
                 return false;
@@ -126,6 +150,44 @@ namespace TacticalCombat
         }
 
         private static int upgradesSkipped;
+
+        // ---- designs with an older slot layout: what this one upgrade check sees as the design's modules
+
+        [System.ThreadStatic] private static string[] olderLayout; // the AI runs on worker threads
+        private static readonly HashSet<uint> olderLayoutLogged = new HashSet<uint>();
+
+        /// <summary>In UpgradeShipDesign.GenerateDecision only: context.SlotNames reads go through SlotNamesForUpgrade.</summary>
+        private static IEnumerable<CodeInstruction> UpgradeSlotNames(IEnumerable<CodeInstruction> instructions)
+        {
+            var helper = AccessTools.Method(typeof(AiModules), nameof(SlotNamesForUpgrade));
+            int n = 0;
+            foreach (var ins in instructions)
+            {
+                var m = ins.operand as MethodInfo;
+                if ((ins.opcode == System.Reflection.Emit.OpCodes.Callvirt || ins.opcode == System.Reflection.Emit.OpCodes.Call) && m != null &&
+                    m.Name == "get_SlotNames" && m.DeclaringType != null && m.DeclaringType.Name == "ShipDesignSnapshot")
+                {
+                    n++;
+                    yield return new CodeInstruction(System.Reflection.Emit.OpCodes.Call, helper) { labels = ins.labels, blocks = ins.blocks };
+                    continue;
+                }
+                yield return ins;
+            }
+            if (n == 0) Plugin.Log.LogWarning("AiModules: UpgradeShipDesign reads no SlotNames; designs with an older slot layout stay as they are");
+        }
+
+        private static string[] SlotNamesForUpgrade(object snapshot)
+        {
+            return olderLayout ?? slotNamesOf(snapshot);
+        }
+
+        private static System.Exception AfterUpgrade(System.Exception __exception)
+        {
+            olderLayout = null;
+            return __exception;
+        }
+
+        private static System.Func<object, string[]> slotNamesOf;
 
         // ---- the AI's ship role of an Escort-class design
 
@@ -183,15 +245,33 @@ namespace TacticalCombat
             return !(args != null && args.Length == 1 && args[0] is string && (string)args[0] == SupportHull.RoleName && format != null && format.StartsWith(UnknownRoleWarning));
         }
 
+        /// <summary>
+        /// True when the design differs from the AI's wish only in slots the mod empties: extra or misplaced escort
+        /// modules, and the mirror slot of each twin module the design carries (one emptied slot per twin module).
+        /// A design without any module never counts as the same: before (until 2026-12-06) any twin module in the wish
+        /// excused every empty slot, so new Pack Leader, Small Carrier and Escort designs stayed empty hulls forever.
+        /// </summary>
         private static bool SameAfterCleanup(string[] wish, string[] actual)
         {
-            bool twins = false;
-            foreach (var w in wish) if (NeedsTwin(w)) { twins = true; break; }
+            int twinsPresent = 0;
+            bool any = false;
+            foreach (var a in actual)
+            {
+                if (string.IsNullOrEmpty(a)) continue;
+                any = true;
+                if (NeedsTwin(a)) twinsPresent++;
+            }
+            if (!any)
+            {
+                foreach (var w in wish) if (!string.IsNullOrEmpty(w)) return false;
+                return true;
+            }
             for (int j = 0; j < wish.Length; j++)
             {
                 string w = wish[j] ?? "", a = actual[j] ?? "";
                 if (w == a) continue;
-                if (a.Length == 0 && (w.StartsWith(EscortXml.Prefix) || twins)) continue; // a slot the mod empties
+                if (a.Length == 0 && w.StartsWith(EscortXml.Prefix)) continue; // an extra escort module, or one on a bigger hull
+                if (a.Length == 0 && twinsPresent > 0) { twinsPresent--; continue; } // the mirror slot of a twin module
                 return false;
             }
             return true;

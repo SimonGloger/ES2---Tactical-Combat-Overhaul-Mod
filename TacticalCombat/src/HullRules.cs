@@ -99,6 +99,7 @@ namespace TacticalCombat
                          : CommandPoints.Handles(file) ? 16
                          : file == "SimulationDescriptors[ModuleSquadron].xml" || file == "SimulationDescriptors[ModuleWeapon_Update5].xml" ? 17
                          : file == SquadronFormations.File ? 19
+                         : file == Blast.EffectsFile ? 24
                          : file == "GuiElements[ShipDesigns].xml" ? 20 : 0;
                 if (kind == 0) return;
                 try
@@ -113,7 +114,7 @@ namespace TacticalCombat
                         int support = SupportHull.AddHulls(doc, file);
                         if (support > 0) Plugin.Log.LogInfo("SupportHull: " + file + ": " + support + " Support hull(s) added");
                     }
-                    else if (kind == 21) ShieldRecharge.StripVanilla(doc);
+                    else if (kind == 21) { ShieldRecharge.StripVanilla(doc); SquadronShieldBypass.Edit(doc); }
                     else if (kind == 22) CitadelBattery.Rewrite(doc);
                     else if (kind == 11) SupportHull.AddRole(doc);
                     else if (kind == 12) SupportHull.AddRoleGui(doc);
@@ -131,6 +132,8 @@ namespace TacticalCombat
                     {
                         string battles = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path)), Path.Combine("..", Path.Combine("Simulation", "Battles"))));
                         Plugin.Log.LogInfo("AiDesigns: " + AiDesigns.AddDesignGui(doc, battles, LocalizeAtLoad) + " design name(s) added");
+                        Plugin.Log.LogInfo("AiPackLead: " + AiPackLead.AddDesignGui(doc) + " Escort / Pack Leader design name(s) added");
+                        Plugin.Log.LogInfo("AiVariants: " + AiVariants.AddDesignGui(doc) + " variant design name(s) added");
                     }
                     else if (kind == 19) Plugin.Log.LogInfo("SquadronFormations: " + SquadronFormations.Rewrite(doc) + " formation(s) given overflow places");
                     else if (kind == 17)
@@ -170,14 +173,18 @@ namespace TacticalCombat
                         AiDesigns.RewriteDesigns(doc, out designs, out variants);
                         Plugin.Log.LogInfo("AiDesigns: " + designs + " pirate / minor faction designs given sector defences, " + variants + " escort variants added");
                         Plugin.Log.LogInfo("AiEscortClass: " + AiEscortClass.AddDesigns(doc) + " Escort-class starting designs added");
+                        Plugin.Log.LogInfo("AiPackLead: " + AiPackLead.AddDesigns(doc) + " Pack Lead starting designs added");
+                        Plugin.Log.LogInfo("AiVariants: " + AiVariants.AddDesigns(doc) + " variant starting designs added");
                     }
                     else if (kind == 10) Plugin.Log.LogInfo("AiDesigns: " + file + ": " + AiDesigns.RewriteFleets(doc, file, path) + " small ships in fleet lists made escort variants");
                     else if (kind == 7)
                     {
                         stats.FlakStripped += FlakXml.StripKineticFlak(doc, Path.GetDirectoryName(Path.GetFullPath(path)));
+                        if (file == "SimulationDescriptors[ModuleWeapon].xml") Inertia.RewriteMissileSpeed(doc);
                         if (file == "SimulationDescriptors[ModuleDLC1].xml") { WeaponCadence.Rewrite(doc); ShieldRecharge.ScaleData(doc, file); }
                     }
                     else if (kind == 23) ShieldRecharge.ScaleData(doc, file);
+                    else if (kind == 24) Blast.RewriteEffects(doc);
                     else
                     {
                         FlakXml.RewriteFlakText(doc, WeaponTargeting.FlakRange);
@@ -235,7 +242,7 @@ namespace TacticalCombat
                     float v;
                     if (m.GetAttribute("TargetProperty") != "Speed" || m.GetAttribute("Operation") != "Addition" ||
                         !float.TryParse(m.GetAttribute("Value"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out v)) continue;
-                    m.SetAttribute("Value", (v + (fighter ? FighterSpeedBonus : BomberSpeedBonus)).ToString(System.Globalization.CultureInfo.InvariantCulture));
+                    m.SetAttribute("Value", ((v + (fighter ? FighterSpeedBonus : BomberSpeedBonus)) * Inertia.SquadronSpeedScale).ToString(System.Globalization.CultureInfo.InvariantCulture));
                     n++;
                 }
             }

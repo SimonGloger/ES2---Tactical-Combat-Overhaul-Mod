@@ -12,7 +12,7 @@ namespace TacticalCombat
     {
         public const string Guid = "tacticalcombat.es2";
         public const string Name = "Tactical Combat";
-        public const string Version = "1.0.0";
+        public const string Version = "1.5.0";
 
         internal static ManualLogSource Log;
         internal static string DumpDir;
@@ -56,9 +56,11 @@ namespace TacticalCombat
                 EnemyAI.Init(Config);
                 Deployment.Init(Config);
                 AdvancedZonesMap.Init(Config);
+                TacticsScreen.Init(Config);
                 Arc3D.Init(Config);
                 ShieldFx.Init(Config);
                 Spacing.Init(Config);
+                Collisions.Init(Config);
                 PhaseSetup.Init(Config);
                 WeaponTargeting.Init(Config);
                 HullRules.Init(Config);
@@ -68,6 +70,13 @@ namespace TacticalCombat
             SquadronControl.Init(Config);
                 WeaponDiagnostics.Init(Config);
                 GameSkin.Init(Config);
+                BattleBar.Init(Config);
+                AiFleetLog.Init(Config);
+                AiComposition.Init(Config);
+                AiLogFilter.Init(Config);
+                GcPause.Init(Config);
+                Retreat.Init(Config);
+                AiVariants.Init(Config);
                 new Harmony(Guid).PatchAll(typeof(Plugin).Assembly);
                 Log.LogInfo(Name + " " + Version + " loaded; dumps go to " + DumpDir);
             }
@@ -82,6 +91,8 @@ namespace TacticalCombat
         private void Update()
         {
             HitchMonitor.Frame();
+            GcPause.Frame();
+            Retreat.Frame();
             HitchMonitor.Begin();
             try { UpdateInner(); }
             finally { HitchMonitor.End(HitchMonitor.Update); }
@@ -91,6 +102,7 @@ namespace TacticalCombat
         {
             PhaseSetup.Poll();
             AdvancedZonesMap.Update(); // Advanced battle screen: deployment zones on the map floor
+            TacticsScreen.Update(); // Battle Tactics screen: vertical card lists, deployment map
             BattleBar.Update(); // battle: ship counts next to the clock
             GameSkin.Poll();
             ShipRename.Update();
@@ -159,6 +171,7 @@ namespace TacticalCombat
             HitchMonitor.Add("Ship Log", ref guiMem);
             MottoBanner.OnGUIOutcome(); // battle end: the last kill's motto under "Decisive Victory" / "Defeat"
             if (ClientReplay.Active == null) return; // nothing to show until the 3D battle is running
+            Collisions.OnGUI(); // Inertia: damage numbers where ships collided
 
             // Bottom-right end-turn style button: shows the phase, executes the turn while planning.
             int battlePhases = Mathf.Max(1, TurnGate.PhaseCount - 2);
@@ -240,6 +253,7 @@ namespace TacticalCombat
                 WeaponPlanning.DrawArcLabels(own);
                 HeadingBox.OnGUI(own); // pitch / turn / tilt / speed above the clock
                 Stealth.OnGUIOpenFire(own); // hidden ship: hold fire / open fire
+                Retreat.OnGUI(own); // beyond the retreat line: retreat at the end of this turn
                 // sector defence numbers: tactical (scan) view only, every ship
                 if (Planning.InScanView())
                 {

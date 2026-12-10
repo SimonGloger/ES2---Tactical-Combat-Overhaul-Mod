@@ -173,14 +173,15 @@ namespace TacticalCombat
             {
                 ShipModsXml.Kind k; int tier;
                 if (!ShipModsXml.Parse(cm.Definition.Name.ToString(), out k, out tier)) continue;
-                bool blocked = k.Twin && (k.Key == "Turn" ? mods.TurnBlocked : k.Key == "Broadside" ? mods.BroadsideBlocked : k.Key == "Range" ? mods.RangeBlocked : k.Key == "SquadRelay" ? mods.SquadRelayBlocked : k.Key == "Forward" ? mods.ForwardBlocked : k.Key == "Overcharge" && mods.OverchargeBlocked);
+                bool blocked = k.Twin && (k.Key == "Turn" ? mods.TurnBlocked : k.Key == "Broadside" ? mods.BroadsideBlocked : k.Key == "Range" ? mods.RangeBlocked : k.Key == "SquadRelay" ? mods.SquadRelayBlocked : k.Key == "Forward" ? mods.ForwardBlocked : k.Key == "Retro" ? mods.RetroBlocked : k.Key == "Lateral" ? mods.LateralBlocked : k.Key == "Ram" ? mods.RamBlocked || mods.RamNotFront : k.Key == "Superstructure" ? mods.SuperBlocked : k.Key == "Overcharge" && mods.OverchargeBlocked);
                 list.Add(new Entry
                 {
                     GroupKey = "~~combat", GroupLabel = "Combat modules", GroupOrder = 101, Icon = Icon(cm),
                     Best = k.Key == "Overcharge"
                          ? "Each turn takes 20% of max shield\n(only while shields are above 50%);\n" + k.Values[tier] + "% of that amount is added as\nbonus damage to every laser / beam shot"
-                         : string.Format(k.Text, k.Values[tier]),
-                    Worst = blocked ? "INACTIVE: its twin slot must stay empty"
+                         : k.Describe(tier),
+                    Worst = k.Key == "Ram" && mods.RamNotFront ? "INACTIVE: front-facing weapon slots only"
+                          : blocked ? "INACTIVE: its twin slot must stay empty"
                           : k.Twin ? "(uses its twin slot too)" : "",
                     State = blocked ? 2 : 1,
                 });

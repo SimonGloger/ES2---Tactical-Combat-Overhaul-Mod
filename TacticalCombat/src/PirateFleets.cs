@@ -319,10 +319,15 @@ namespace TacticalCombat
             int cp = System.Math.Max(1, lv.CpCap + delta);
             delta = cp - lv.CpCap;
             int rem = System.Math.Max(1, (int)System.Math.Round(lv.Budget * (double)cp / lv.CpCap));
+            int mediums = 0, smalls = 0;
             for (int i = 0; i < 40 && ships.Count < MaxShips && rem > 0 && cp > 0; i++)
             {
-                string n = Choose(next(i), lv, rem, cp);
+                var p = next(i);
+                // medium ships are rare among pirates: one, and one more for every 6 small ships
+                if (p.Size == "Medium" && mediums >= 1 + smalls / 6) p = P("Small", p.Role == "Carrier" ? "Brute" : p.Role, p.Family);
+                string n = Choose(p, lv, rem, cp);
                 if (n == null) break;
+                if (n.Contains("Medium")) mediums++; else smalls++;
                 ships.Add(n);
                 rem -= Points(n);
                 cp -= Cp(n);

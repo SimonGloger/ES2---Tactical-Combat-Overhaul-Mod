@@ -19,7 +19,7 @@ namespace TacticalCombat
     /// targeting when that ship cannot be shot). Decisions use start-of-turn positions only, so both sides
     /// move simultaneously without knowing each other's orders.
     /// </summary>
-    internal static class EnemyAI
+    internal static partial class EnemyAI
     {
         private static ConfigEntry<bool> enabled, designateTargets;
         private static ConfigEntry<float> weightRange, weightBearing, weightCrowding, crowdingRadius, weightAttackAngle, weightNoReach;
@@ -38,6 +38,7 @@ namespace TacticalCombat
             crowdingRadius = config.Bind("EnemyAI", "CrowdingRadius", 40f, "Distance below which two enemy ships count as crowded.");
             weightAttackAngle = config.Bind("EnemyAI", "WeightAttackAngle", 0.6f, "Bonus for ending where its shots hit the target's top or bottom (scaled by bearing).");
             weightNoReach = config.Bind("EnemyAI", "WeightNoReach", 0.75f, "Penalty for ending where no weapon reaches any of the nearest player ships.");
+            InitInertia(config);
         }
 
         private static readonly string[] Bands = { "Short", "Medium", "Long" };
@@ -51,6 +52,14 @@ namespace TacticalCombat
             if (distance <= WeaponTargeting.MediumMax * rs) return 1;
             if (distance <= WeaponTargeting.LongMax * rs) return 2;
             return -1;
+        }
+
+        /// <summary>The band (0 short, 1 medium, 2 long) the enemy AI plans this ship's course for; 1 without weapons.</summary>
+        internal static int BestBand(GalaxyEncounterShip ship)
+        {
+            int band;
+            PreferredDistance(WeaponPlanning.Weapons(ship), out band);
+            return band;
         }
 
         /// <summary>Distance the ship wants to fight at: inside the band where its weapons do the most DPS.</summary>
@@ -183,6 +192,12 @@ namespace TacticalCombat
             {
                 ulong escortOf;
                 if (Squads.IsEscort(e, out escortOf)) continue; // flies in its capital's formation (EnemyEscorts)
+                if (Inertia.On)
+                {
+                    PlanInertia(e, enemies, plannedShips, planned, players, targets, t0, t1, log); // EnemyAIInertia.cs
+                    planCount++;
+                    continue;
+                }
                 Vector3 start = e.Position;
                 Quaternion rot0 = e.Rotation;
                 float range = Planning.Range(e);
@@ -289,6 +304,8 @@ namespace TacticalCombat
                    .Append(" (").Append(BandNames[Planning.SpeedBand(e, bestSpeed)]).Append(')')
                    .Append(bestFromAbove ? " hits top/bottom" : "").Append(" height ").Append((bestPos.y - Planning.GridY).ToString("+0;-0;0")).AppendLine();
             }
+            try { EnemySquadrons.PlanTurn(log); } // after the ships: squadrons follow where their carriers and targets go
+            catch (System.Exception ex) { Plugin.Log.LogWarning("EnemySquadrons: " + ex); }
             log.Append("  enemy AI planned ").Append(planCount).Append(" ship(s) in ").Append(watch.Elapsed.TotalMilliseconds.ToString("0.0")).AppendLine(" ms");
         }
     }

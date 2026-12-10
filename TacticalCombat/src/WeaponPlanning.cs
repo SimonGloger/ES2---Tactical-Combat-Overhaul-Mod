@@ -294,7 +294,8 @@ namespace TacticalCombat
                    (EscortBox.PanelRect.width > 0f && EscortBox.PanelRect.Contains(p)) ||
                    (EnemyWeapons.PanelRect.width > 0f && EnemyWeapons.PanelRect.Contains(p)) ||
                    (HeadingBox.PanelRect.width > 0f && HeadingBox.PanelRect.Contains(p)) ||
-                   (Stealth.ButtonRect.width > 0f && Stealth.ButtonRect.Contains(p));
+                   (Stealth.ButtonRect.width > 0f && Stealth.ButtonRect.Contains(p)) ||
+                   (Retreat.ButtonRect.width > 0f && Retreat.ButtonRect.Contains(p));
         }
 
         // ------------------------------------------------------------------ input (called from Planning.Update)
@@ -394,7 +395,7 @@ namespace TacticalCombat
                 if (s != null && s.IsValid() && CanHit(w, pos, rot, s.Position)) { priority = p; return s; }
             }
             priority = 0;
-            if (WeaponCadence.Governed(w.Definition) && OwnWeapon(w)) return null; // no fire at will
+            if (WeaponCadence.NeedsPriority(w.Definition) && OwnWeapon(w)) return null; // no fire at will
             return PredictAutoTarget(w, pos, rot);
         }
 
@@ -434,6 +435,14 @@ namespace TacticalCombat
 
         private static readonly Color ArcColor = new Color(1f, 0.45f, 0.35f, 0.22f);
         private static readonly Color ArcPickedColor = new Color(1f, 0.55f, 0.4f, 0.7f);
+        // port and starboard lines of sight: a pinker red, so a side zone stands apart from the front zone beside it
+        private static readonly Color SideArcColor = new Color(1f, 0.3f, 0.65f, 0.22f);
+        private static readonly Color SideArcPickedColor = new Color(1f, 0.4f, 0.75f, 0.7f);
+        private static readonly Color SideFillColor = new Color(1f, 0.35f, 0.7f, 0.15f);
+        private const float TargetLineWidth = 2f; // pixels: target lines (whole pixels only, 1.5x rounds up)
+
+        /// <summary>A line of sight pointing more to port or starboard than ahead or astern (ship-local direction).</summary>
+        private static bool IsSideArc(Vector3 losDir) { return Mathf.Abs(losDir.x) > Mathf.Abs(losDir.z); }
         private static readonly Color TargetLineColor = new Color(1f, 0.3f, 0.25f, 0.75f);
         private static readonly Color EnemyColor = new Color(1f, 0.3f, 0.25f, 0.35f);
 
@@ -454,11 +463,12 @@ namespace TacticalCombat
             {
                 bool picked = w.Guid == PickedWeapon;
                 if (PickedWeapon != 0 && !picked) continue; // only the picked weapon's arc when one is picked
-                Color c = picked ? ArcPickedColor : ArcColor;
                 if (ShowArcs && w.Slot != null && w.Slot.LinesOfSight != null)
                 {
                     foreach (var los in w.Slot.LinesOfSight)
                     {
+                        bool sideArc = IsSideArc(los.Direction);
+                        Color c = sideArc ? (picked ? SideArcPickedColor : SideArcColor) : (picked ? ArcPickedColor : ArcColor);
                         float half = w.Definition.OverridesLineOfSight
                             ? Mathf.Acos(Mathf.Clamp(w.Definition.LineOfSightOverridenCosHalfAngle, -1f, 1f)) * Mathf.Rad2Deg
                             : los.Angle * 0.5f;
@@ -469,7 +479,7 @@ namespace TacticalCombat
                 // red line to the ship this weapon will shoot (priority target bright, automatic dimmer)
                 int prio;
                 var eff = EffectiveTarget(w, pos, rot, out prio);
-                if (eff != null) Planning.DrawLine(pos, eff.Position, prio > 0 ? TargetLineColor : AutoTargetLineColor);
+                if (eff != null) Planning.DrawWideLine(pos, eff.Position, prio > 0 ? TargetLineColor : AutoTargetLineColor, TargetLineWidth);
             }
             // the ship's own envelope: no other ship may end a turn inside it
             Planning.DrawCircle(pos, Spacing.OwnEnvelope(selected), EnvelopeColor, 48);
@@ -488,7 +498,8 @@ namespace TacticalCombat
             {
                 if (!Arc3D.FillWeapons.Contains(w.Guid) || w.Slot == null || w.Slot.LinesOfSight == null) continue;
                 foreach (var los in w.Slot.LinesOfSight)
-                    Arc3D.FillZone(pos, rot, los.Direction, Arc3D.HalfAngle(w.Definition, los), Arc3D.VerticalLimit(w.Slot), w.MaxRange, FillColor);
+                    Arc3D.FillZone(pos, rot, los.Direction, Arc3D.HalfAngle(w.Definition, los), Arc3D.VerticalLimit(w.Slot), w.MaxRange,
+                                   IsSideArc(los.Direction) ? SideFillColor : FillColor);
             }
         }
 
@@ -519,7 +530,7 @@ namespace TacticalCombat
                 if (own && WeaponTargeting.Designations.TryGetValue(w.Guid, out target))
                 {
                     var t = ShipByGuid(target);
-                    if (t != null && t.IsValid()) Planning.DrawLine(pos, t.Position, ScanOwnTarget);
+                    if (t != null && t.IsValid()) Planning.DrawWideLine(pos, t.Position, ScanOwnTarget, TargetLineWidth);
                 }
             }
         }
@@ -810,7 +821,7 @@ namespace TacticalCombat
             int prio;
             var eff = EffectiveTarget(wi, pos, Deployment.Active ? Quaternion.LookRotation(facing, Vector3.up) : Planning.PlannedEndRotation(ship), out prio);
             int wait = WeaponCadence.TurnsLeftForPlanning(wi.Guid, wi.Definition);
-            bool needsTarget = eff == null && WeaponCadence.Governed(wi.Definition) && OwnWeapon(wi);
+            bool needsTarget = eff == null && WeaponCadence.NeedsPriority(wi.Definition) && OwnWeapon(wi);
             string target = WeaponTargeting.HoldFire.Contains(wi.Guid) ? "HOLDING FIRE this phase"
                           : wait > 0 ? "recharging: can fire again in " + wait + (wait == 1 ? " turn" : " turns")
                           : needsTarget ? "needs a priority target in arc and range (no fire at will)"

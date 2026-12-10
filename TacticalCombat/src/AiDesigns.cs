@@ -170,13 +170,21 @@ namespace TacticalCombat
             foreach (var name in designs)
             {
                 XmlElement src;
-                if (!name.Contains("Small") || name.Contains(VariantInfix) || !byName.TryGetValue(name, out src)) continue;
+                if (!name.Contains("Small") || name.Contains(VariantInfix) || name.Contains(PackInfix) || !byName.TryGetValue(name, out src)) continue;
                 string title = Title(src, localize);
                 for (int i = 0; i < VariantEffects.Length; i++)
                 {
                     string v = VariantName(name, VariantEffects[i]);
                     if (byName.ContainsKey(v)) continue;
                     byName[v] = Copy(src, v, title + " (" + VariantLabels[i] + " escort)");
+                    added++;
+                }
+                if (!IsPirate(name)) continue;
+                for (int i = 0; i < PackEffects.Length; i++)
+                {
+                    string v = PackVariantName(name, PackEffects[i]);
+                    if (byName.ContainsKey(v)) continue;
+                    byName[v] = Copy(src, v, title + " (" + PackLabels[i] + " Pack Lead)");
                     added++;
                 }
             }
@@ -249,7 +257,52 @@ namespace TacticalCombat
                     existing.Add(vName);
                     variants++;
                 }
+                // Pack Lead variants (pirates only): the first support module becomes the Pack Lead module
+                if (!IsPirate(name)) continue;
+                foreach (var effect in PackEffects)
+                {
+                    string vName = PackVariantName(name, effect);
+                    if (existing.Contains(vName)) continue;
+                    var v = (XmlElement)d.CloneNode(true);
+                    v.SetAttribute("Name", vName);
+                    if (!SwapFirstSupport(v, EscortXml.Prefix + effect + EscortXml.PackTarget + "T" + EscortTierFor(name))) continue;
+                    d.ParentNode.InsertAfter(v, d);
+                    existing.Add(vName);
+                    variants++;
+                }
             }
+        }
+
+        private static bool SwapFirstSupport(XmlElement design, string module)
+        {
+            foreach (XmlNode n in design.ChildNodes)
+            {
+                var b = n as XmlElement;
+                if (b == null || b.Name != "SlotBinding") continue;
+                foreach (XmlNode m in b.ChildNodes)
+                {
+                    var mr = m as XmlElement;
+                    if (mr == null || mr.Name != "ModuleReference" || !mr.GetAttribute("Name").StartsWith("ModuleSupport")) continue;
+                    mr.SetAttribute("Name", module);
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // ---- pirate Pack Lead variants
+
+        /// <summary>Pack Lead effects by the pack's main weapon line (as MainWeapons names it).</summary>
+        private static readonly string[] PackEffects = { "Kinetic", "Energy", "Accuracy" };
+        private static readonly string[] PackLabels = { "Kinetic", "Energy", "Accuracy" };
+        internal const string PackInfix = "PackLead";
+
+        internal static string PackVariantName(string design, string effect) { return design + PackInfix + effect; }
+
+        internal static bool IsPirate(string design)
+        {
+            foreach (var f in PirateFleets.Families) if (design.StartsWith("MF" + f)) return true;
+            return false;
         }
 
         /// <summary>Sector defence bindings for a fixed design (plating / shield level by its Weak / Avg / Strong strength).</summary>
@@ -372,6 +425,42 @@ namespace TacticalCombat
             return changed;
         }
 
+        /// <summary>
+        /// Pirate fleet lists: where 3 or more small ships (not escorts) share a main weapon line, now and then (half the
+        /// time) one of them becomes a Pack Lead variant of that line; one more for every further 5 such ships.
+        /// Pirate fleets stay loose: a pack only where the weapons happen to line up.
+        /// </summary>
+        private static int PackUp(XmlElement list, string elementName, Dictionary<string, string> main, System.Random rng)
+        {
+            var byLine = new Dictionary<string, List<XmlElement>>();
+            foreach (XmlNode n in list.ChildNodes)
+            {
+                var e = n as XmlElement;
+                if (e == null || e.Name != elementName) continue;
+                string name = e.GetAttribute("Name"), line;
+                if (!name.Contains("Small") || name.Contains(VariantInfix) || name.Contains(PackInfix) || !IsPirate(name) || !withVariants.Contains(name)) continue;
+                if (!main.TryGetValue(name, out line) || System.Array.IndexOf(PackEffects, line) < 0) continue;
+                List<XmlElement> l;
+                if (!byLine.TryGetValue(line, out l)) byLine[line] = l = new List<XmlElement>();
+                l.Add(e);
+            }
+            int made = 0;
+            foreach (var kv in byLine)
+            {
+                if (kv.Value.Count < 3) continue;
+                int leads = 1 + (kv.Value.Count - 3) / 5;
+                for (int i = 0; i < leads; i++)
+                {
+                    if (rng.Next(2) != 0) continue;
+                    var e = kv.Value[rng.Next(kv.Value.Count)];
+                    if (e.GetAttribute("Name").Contains(PackInfix)) continue;
+                    e.SetAttribute("Name", PackVariantName(e.GetAttribute("Name"), kv.Key));
+                    made++;
+                }
+            }
+            return made;
+        }
+
         /// <summary>MinorStateDefinitions.xml (FleetComposition / NeededShips / ShipDesign) and PiratePowerLevelDefinitions.xml (FleetSpawn / ShipDesignReference).</summary>
         /// <summary>Every ship listed directly in the fleet (not reinforcement bonus ships) once more, right after it.</summary>
         private static int DoubleShips(XmlElement fleet, string tag)
@@ -410,7 +499,15 @@ namespace TacticalCombat
             if (file == "MinorStateDefinitions.xml")
                 foreach (XmlElement needed in doc.GetElementsByTagName("NeededShips")) changed += Pair(needed, "ShipDesign", main);
             else
-                foreach (XmlElement spawn in doc.GetElementsByTagName("FleetSpawn")) changed += Pair(spawn, "ShipDesignReference", main, false);
+            {
+                int index = 0, packs = 0;
+                foreach (XmlElement spawn in doc.GetElementsByTagName("FleetSpawn"))
+                {
+                    changed += Pair(spawn, "ShipDesignReference", main, false);
+                    packs += PackUp(spawn, "ShipDesignReference", main, new System.Random(index++ * 7919 + 17));
+                }
+                Plugin.Log.LogInfo("AiDesigns: " + file + ": " + packs + " pirate Pack Lead ship(s) placed in fleet lists");
+            }
             return changed;
         }
     }

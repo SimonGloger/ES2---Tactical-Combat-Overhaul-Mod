@@ -23,7 +23,10 @@ namespace TacticalCombat
             public float Advance;  // front edge toward the enemy (+) or back (-) from the standard line
             public float Lateral;  // zone centre sideways: + right, - left (facing the enemy)
             public float Angle;    // + turns the zone's front toward the right
-            public Spec(float a, float l, float g) { Advance = a; Lateral = l; Angle = g; }
+            // Inertia only, optional (Advance Lateral Angle Speed Course): starting speed (share of R) and course (degrees, + right)
+            public float Speed, Course;
+            public bool HasStart;
+            public Spec(float a, float l, float g) { Advance = a; Lateral = l; Angle = g; Speed = 0f; Course = 0f; HasStart = false; }
         }
 
         internal class Layout
@@ -62,22 +65,58 @@ namespace TacticalCombat
         internal static float Width { get { return width.Value; } }
         internal static float Depth { get { return depth.Value; } }
 
+        // ---- what the tactics screens show: distances as the battle uses them (Place), x the arena factor under
+        // Inertia; zone width and depth stay (as in Place). The standard front and every Advance / Lateral are scaled.
+
+        /// <summary>The standard front distance as the battle uses it (x InertiaArenaScale under Inertia).</summary>
+        internal static float ShownFront { get { return Front * Inertia.Arena; } }
+
+        /// <summary>A zone with its Advance and Lateral as the battle uses them.</summary>
+        internal static Spec Shown(Spec s)
+        {
+            float k = Inertia.Arena;
+            s.Advance *= k;
+            s.Lateral *= k;
+            return s;
+        }
+
+        private static readonly Dictionary<Layout, Layout> shown = new Dictionary<Layout, Layout>();
+        private static float shownK = 1f;
+
+        /// <summary>
+        /// A layout with its zones as the battle uses them. The same layout in gives the same copy out (the screens
+        /// redraw when the reference changes); it is the layout itself in Classic. Reinforcement zones: take them from
+        /// the original layout and pass them through Shown(Spec).
+        /// </summary>
+        internal static Layout Shown(Layout l)
+        {
+            float k = Inertia.Arena;
+            if (l == null || Mathf.Approximately(k, 1f)) return l;
+            if (!Mathf.Approximately(k, shownK)) { shown.Clear(); shownK = k; }
+            Layout c;
+            if (shown.TryGetValue(l, out c)) return c;
+            c = new Layout { Name = l.Name, Reinforcements = l.Reinforcements };
+            for (int i = 0; i < l.Zones.Length; i++) c.Zones[i] = Shown(l.Zones[i]);
+            shown[l] = c;
+            return c;
+        }
+
         private static string FilePath { get { return Path.Combine(Paths.ConfigPath, "TacticalCombat.DeploymentZones.txt"); } }
 
         internal static void Init(ConfigFile config)
         {
             front = config.Bind("Deployment", "StandardFrontDistance", 500f, "Distance from the battlefield centre to a zone's front edge at Advance 0 (front edges 1000 apart).");
-            width = config.Bind("Deployment", "ZoneWidth", 250f, "Width of every flotilla deployment zone.");
-            depth = config.Bind("Deployment", "ZoneDepth", 200f, "Depth of every flotilla deployment zone.");
+            width = config.Bind("Deployment", "ZoneWidth", 375f, "Width of every flotilla deployment zone (was 250; widened for fleets of up to ~70 command points).");
+            depth = config.Bind("Deployment", "ZoneDepth", 325f, "Depth of every flotilla deployment zone, from its front edge back, away from the centre line (was 200).");
             reinforcementGap = config.Bind("Deployment", "ReinforcementGap", 300f, "Gap between the outermost flotilla zone and a reinforcement zone.");
         }
 
         private static Layout MakeStandard()
         {
             var l = new Layout { Name = "Standard" };
-            l.Zones[0] = new Spec(0f, 550f, 0f);
+            l.Zones[0] = new Spec(0f, 625f, 0f);
             l.Zones[1] = new Spec(0f, 0f, 0f);
-            l.Zones[2] = new Spec(0f, -550f, 0f);
+            l.Zones[2] = new Spec(0f, -625f, 0f);
             return l;
         }
 
@@ -115,7 +154,8 @@ namespace TacticalCombat
             forward.y = 0f;
             forward = forward.sqrMagnitude > 1e-6f ? forward.normalized : Vector3.forward;
             Vector3 right = Vector3.Cross(Vector3.up, forward);
-            Vector3 frontMid = centre - forward * (Front - s.Advance) + right * s.Lateral;
+            float k = Inertia.Arena; // Inertia: distances x the arena factor (zone size stays)
+            Vector3 frontMid = centre - forward * ((Front - s.Advance) * k) + right * (s.Lateral * k);
             Vector3 zf = Quaternion.AngleAxis(s.Angle, Vector3.up) * forward;
             Vector3 zr = Vector3.Cross(Vector3.up, zf);
             return new Area { Center = frontMid - zf * (Depth * 0.5f), Forward = zf, Right = zr, HalfWidth = Width * 0.5f, HalfDepth = Depth * 0.5f };
@@ -180,6 +220,8 @@ namespace TacticalCombat
             sb.AppendLine("#   Advance: front edge toward the enemy (+) or back (-) from the standard line (front edges 1000 apart)");
             sb.AppendLine("#   Lateral: zone centre sideways, + right, - left, as seen facing the enemy. Zone 1 is used by flotilla 3, zone 3 by flotilla 1 (flotilla 1 deploys left, flotilla 3 right).");
             sb.AppendLine("#   Angle:   degrees, + turns the zone's front toward your right");
+            sb.AppendLine("#   optional, Inertia movement only: Speed (share of R, 0..1) and Course (degrees off the zone's facing, + right) after the angle;");
+            sb.AppendLine("#   without them the built-in starting-speed table is used (StartingSpeeds.md)");
             sb.AppendLine("#   Reinforcements: Back, Left, Right or Flanks");
             sb.AppendLine("# Zone size and the standard distance are in TacticalCombat config, [Deployment].");
             sb.AppendLine("# Cards not listed use the standard layout:  0 550 0 | 0 0 0 | 0 -550 0 | Back");
@@ -222,6 +264,14 @@ namespace TacticalCombat
                 if (!float.TryParse(v[1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out lat)) return false;
                 if (v.Length > 2) float.TryParse(v[2], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out g);
                 l.Zones[i] = new Spec(a, lat, g);
+                float sp, co = 0f;
+                if (v.Length > 3 && float.TryParse(v[3], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out sp))
+                {
+                    if (v.Length > 4) float.TryParse(v[4], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out co);
+                    l.Zones[i].Speed = sp;
+                    l.Zones[i].Course = co;
+                    l.Zones[i].HasStart = true;
+                }
             }
             if (parts.Length > 4)
             {

@@ -16,7 +16,8 @@ namespace TacticalCombat
     ///  - Boarding torpedoes (every BoardingPod weapon): one volley every other battle turn. Reach at most 450 (between
     ///    the short and medium bands; slot and module range bonuses do not raise it). Data: cooldown 20 -> 5 s,
     ///    crew damage x1.5, torpedo health x1.5, speed 30 -> 45.
-    ///  - Neither has fire at will on the player's ships (tactical battles): with no priority target set it does not
+    ///  - Blast Effect Battery (AOE): one shot every other battle turn (the rest is in Blast.cs).
+    ///  - Annihilator and torpedoes have no fire at will on the player's ships (tactical battles): with no priority target set it does not
     ///    fire, and it never falls back to automatic targeting.
     /// A weapon that could not fire in an allowed turn stays ready; the gap counts from its last shot.
     /// </summary>
@@ -42,6 +43,13 @@ namespace TacticalCombat
             return lastStarted >= 0 && anchored.TryGetValue(ship, out t) && t == lastStarted + 1;
         }
 
+        /// <summary>Is this ship (encounter GUID) anchored in the given battle turn (Inertia: it keeps its motion)?</summary>
+        internal static bool AnchoredIn(ulong ship, int phase)
+        {
+            int t;
+            return anchored.TryGetValue(ship, out t) && t == phase;
+        }
+
         /// <summary>After the Annihilator fires: its ship holds still in the next battle turn (the course becomes no motion).</summary>
         [HarmonyPatch(typeof(TacticalMotion), nameof(TacticalMotion.AddCourseSegment))]
         [HarmonyPriority(Priority.Low)] // after the EMP's coasting course: holding still wins
@@ -65,10 +73,14 @@ namespace TacticalCombat
         {
             if (d == null) return -1;
             if (d.Type == WeaponType.BoardingPod) return BoardingGap;
+            if (d.Type == WeaponType.AOE) return Blast.TurnsBetweenShots - 1; // Blast Effect Battery
             return d.Name.ToString() == Annihilator ? AnnihilatorGap : -1;
         }
 
         internal static bool Governed(WeaponModuleDefinition d) { return GapOf(d) >= 0; }
+
+        /// <summary>Governed weapons without fire at will (the Blast Effect Battery keeps it).</summary>
+        internal static bool NeedsPriority(WeaponModuleDefinition d) { return Governed(d) && d.Type != WeaponType.AOE; }
 
         // ------------------------------------------------------------------ data (SimulationDescriptors[ModuleDLC1].xml)
 
@@ -85,6 +97,7 @@ namespace TacticalCombat
                     if (m == null || m.Name != "Modifier" || m.GetAttribute("Operation") != "Addition") continue;
                     string p = m.GetAttribute("TargetProperty");
                     if (name == Annihilator && p == "Cooldown") { m.SetAttribute("Value", "0"); n++; }
+                    else if (name == "ClassModuleWeaponAOE" && p == "Cooldown") { m.SetAttribute("Value", "0"); n++; } // Blast: the turn rhythm only (vanilla 40 s)
                     else if (name == "ClassModuleWeaponBoardingPod" && p == "Cooldown") { m.SetAttribute("Value", BoardingCooldown); n++; }
                     else if (name == "ClassModuleWeaponBoardingPod" && p == "ProjectileSpeed") { m.SetAttribute("Value", BoardingSpeed); n++; }
                     else if (pod && (p == "ManpowerDamageOverTime" || p == "BoardingPodHealth")) n += Scale(m, p == "BoardingPodHealth" ? BoardingHealth : BoardingCrew);
@@ -170,7 +183,7 @@ namespace TacticalCombat
         /// <summary>The player's own ship in a tactical battle: these weapons fire only at priority targets.</summary>
         internal static bool NoFireAtWill(BattleSimulationModule_Weapon w, BattleSimulation sim)
         {
-            if (!Governed(w.WeaponModuleDefinition) || !WeaponTargeting.IsTacticalBattle(sim)) return false;
+            if (!NeedsPriority(w.WeaponModuleDefinition) || !WeaponTargeting.IsTacticalBattle(sim)) return false;
             return Capacity.IsPlayerShip(Deeds.GameShipOf(Deeds.ShipOfModule(w)));
         }
 

@@ -36,12 +36,14 @@ namespace TacticalCombat
             if (Held == null) return;
             string key = Phase0Logging.Key(Held);
             Planning.OnRelease(Held, HeldPhase);
+            Retreat.Commit(HeldPhase);
             LastSimulation = Held.EncounterController != null ? Held.EncounterController.Simulation : null;
             releasedUpTo[key] = HeldPhase;
             Plugin.Log.LogInfo(Phase0Logging.Stamp() + " GATE released phase " + HeldPhase + " of " + key);
             Plugin.Dump(key, Phase0Logging.Stamp() + " GATE released phase " + HeldPhase);
             Held = null;
             HeldPhase = -1;
+            GcPause.OnTurnConfirmed(); // the game waits for the server now anyway
         }
 
         private static bool ShouldHold(ServerEncounter se)

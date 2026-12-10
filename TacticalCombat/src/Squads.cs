@@ -114,6 +114,18 @@ namespace TacticalCombat
 
         internal static IEnumerable<ulong> AllEscorts() { return new List<ulong>(escortOf.Keys); }
 
+        /// <summary>An escort's (or pack member's) slot in its capital's local frame, as CommitEscorts uses it.</summary>
+        internal static bool SlotOf(ulong escort, out ulong capital, out Vector3 offset)
+        {
+            offset = Vector3.zero;
+            Squad sq;
+            if (!escortOf.TryGetValue(escort, out capital) || !squads.TryGetValue(capital, out sq)) return false;
+            int i = sq.Escorts.IndexOf(escort);
+            if (i < 0) return false;
+            offset = SlotOffset(sq, i);
+            return true;
+        }
+
         internal static Squad SquadOf(GalaxyEncounterShip capital)
         {
             Squad sq;
@@ -307,7 +319,10 @@ namespace TacticalCombat
         }
 
         /// <summary>Shift-click of small ship 'ship' onto small ship 'target': join target's pack, or leave it again.</summary>
-        internal static string TogglePack(GalaxyEncounterShip target, GalaxyEncounterShip ship)
+        internal static string TogglePack(GalaxyEncounterShip target, GalaxyEncounterShip ship) { return TogglePack(target, ship, false); }
+
+        /// <summary>anyDistance: the computer forming its own packs at battle start (no envelope reach needed).</summary>
+        internal static string TogglePack(GalaxyEncounterShip target, GalaxyEncounterShip ship, bool anyDistance)
         {
             if (target == null || ship == null || target == ship) return null;
             ulong s = Guid(ship), t = Guid(target), lead = t, c;
@@ -332,7 +347,7 @@ namespace TacticalCombat
             float right = DistanceToEnvelope(sq, local, 1), left = DistanceToEnvelope(sq, local, -1);
             int first = right <= left ? 1 : -1;
             float firstD = Mathf.Min(right, left);
-            if (firstD > attachReach.Value + 1e-3f)
+            if (!anyDistance && firstD > attachReach.Value + 1e-3f)
                 return "Too far: move within " + attachReach.Value.ToString("0") + " of the pack's envelope (" + PackMin.ToString("0") + "-" + PackMax.ToString("0") + " from its leader; nearest is " + firstD.ToString("0") + " away)";
             Slot slot = FreeSpot(sq, s, first, local) ?? FreeSpot(sq, s, -first, local);
             if (slot == null) return "No room in the pack: its ships must stay " + separation.Value.ToString("0") + " apart";

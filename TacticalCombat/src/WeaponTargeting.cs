@@ -42,7 +42,7 @@ namespace TacticalCombat
             }
         }
 
-        internal static float RangeScale { get { return Encounter.BattleScale * Mathf.Max(0.01f, rangeMultiplier.Value); } }
+        internal static float RangeScale { get { return Encounter.BattleScale * Mathf.Max(0.01f, rangeMultiplier.Value) * Inertia.Arena; } }
 
         // Every weapon range check goes through EncounterTargetingRangeDefinition.IsInRange(distance, BattleScale).
         [HarmonyPatch(typeof(EncounterTargetingRangeDefinition), nameof(EncounterTargetingRangeDefinition.IsInRange))]
@@ -51,7 +51,7 @@ namespace TacticalCombat
             private static void Prefix(EncounterTargetingRangeDefinition __instance, ref float battleScale)
             {
                 if (__instance.Name == FlakBand && __instance.MaxValue > 0f) { battleScale = FlakRange / __instance.MaxValue; return; }
-                battleScale *= Mathf.Max(0.01f, rangeMultiplier.Value);
+                battleScale *= Mathf.Max(0.01f, rangeMultiplier.Value) * Inertia.Arena;
             }
         }
 
@@ -59,7 +59,7 @@ namespace TacticalCombat
         internal static readonly Amplitude.StaticString FlakBand = "Flak";
 
         /// <summary>Outer edge of every flak weapon's envelope, in battle distance.</summary>
-        internal static float FlakRange { get { return Mathf.Max(1f, flakRange.Value); } }
+        internal static float FlakRange { get { return Mathf.Max(1f, flakRange.Value) * Inertia.Arena; } }
 
         internal static void Init(ConfigFile config)
         {

@@ -267,7 +267,7 @@ namespace TacticalCombat
                     {
                         if (left <= 0.5f) break;
                         if (sec == null || sec.Status != EncounterEntityStatus.Alive || sec.SimulationObject == null) continue;
-                        if (sec.SimulationObject.Tags.Contains("ClassSectionCore") != core) continue;
+                        if (sec.SimulationObject.Tags.Contains(TagNames.ClassSectionCore) != core) continue;
                         float max = sec.GetPropertyValue(MaxHealth), cur = sec.GetPropertyValue(Health);
                         float add = Mathf.Min(left, max - cur);
                         if (add > 0f) { sec.SetPropertyBaseValue(Health, cur + add, sim); left -= add; }

@@ -12,7 +12,7 @@ namespace TacticalCombat
     ///  - It is fired at a ship (its priorities work as for any weapon; flak can shoot it down), not at a flotilla.
     ///  - On impact it deals its damage (vanilla 300, times the module's size modifiers) to the core of EVERY ship
     ///    within BlastRadius of the struck ship, own ships included. Defences are ignored, as in vanilla.
-    ///  - In tactical battles it fires at most every other battle turn (5 shots in a 10-turn battle).
+    ///  - It fires at most every other battle turn (WeaponCadence; the weapons box shows when it can fire again).
     /// Data: the module's target type Flotilla becomes Ship (ModuleDefinitions[DLC1].xml); the vanilla hit action
     /// only acts on flotilla targets, so it no longer deals damage and this class applies it instead.
     /// </summary>
@@ -26,9 +26,7 @@ namespace TacticalCombat
         private static readonly StaticString[] SizeModifier =
             { "DamageAgainstSmallShipsModifier", "DamageAgainstMediumShipsModifier", "DamageAgainstLargeShipsModifier" };
 
-        private static readonly Dictionary<ulong, int> lastShotPhase = new Dictionary<ulong, int>(); // weapon module -> phase index
-
-        internal static void Clear() { lastShotPhase.Clear(); }
+        internal static void Clear() { }
 
         internal static bool IsBlast(BattleSimulationModule_Weapon w)
         {
@@ -56,45 +54,49 @@ namespace TacticalCombat
                     }
                 }
             }
-            if (n > 0) Plugin.Log.LogInfo("Blast: Blast Effect Battery now targets ships (blast radius " + BlastRadius + ", every " + TurnsBetweenShots + " battle turns)");
+            // the vanilla statistics actions read the struck FLOTILLA's AOE damage tally: with a ship target they throw
+            // on every hit (BATTLE EVENT GUARD), and the hit action they tally no longer deals damage anyway
+            int stats = 0;
+            foreach (XmlElement m in doc.GetElementsByTagName("WeaponModule"))
+            {
+                if (m.GetAttribute("Name") != ModuleName) continue;
+                var drop = new List<XmlElement>();
+                foreach (XmlNode c in m.ChildNodes)
+                {
+                    var e = c as XmlElement;
+                    if (e != null && e.Name == "BattleActionReference" &&
+                        (e.GetAttribute("Name") == "AOE_SalvoPostHitTarget_StatisticsRecording" || e.GetAttribute("Name") == "WeaponAOE_SalvoPostHitTarget_StatisticsRecording"))
+                        drop.Add(e);
+                }
+                foreach (var e in drop) { m.RemoveChild(e); stats++; }
+            }
+            if (n > 0) Plugin.Log.LogInfo("Blast: Blast Effect Battery now targets ships (blast radius " + BlastRadius + ", every " + TurnsBetweenShots +
+                                          " battle turns); " + stats + " flotilla statistics action(s) removed");
             return n;
+        }
+
+        internal const string EffectsFile = "BattleEffectDefinitions[DLC1].xml";
+
+        /// <summary>
+        /// BattleEffectDefinitions[DLC1].xml: the launch bonus per target command points reads the target as a flotilla;
+        /// with a ship target it threw on every launch. Read the ship's command points, as every other weapon does.
+        /// </summary>
+        internal static void RewriteEffects(XmlDocument doc)
+        {
+            int n = 0;
+            foreach (XmlElement e in doc.GetElementsByTagName("BattleEffect_SetPropertyValue"))
+            {
+                if (e.GetAttribute("Name") != "SalvoAOE_ApplyDamageBonusPerTargetCommandPoints") continue;
+                string f = e.GetAttribute("InterpreterFormula");
+                string g = f.Replace("Property(InitiatorTarget, @ClassFlotilla, CommandPoints)", "Property(InitiatorTarget, @ClassShip, CommandPoints)");
+                if (g != f) { e.SetAttribute("InterpreterFormula", g); n++; }
+            }
+            Plugin.Log.LogInfo("Blast: " + n + " launch formula(s) now read the target ship");
         }
 
         internal const string TagText = "Blast: hits every ship within 100 of the struck ship, own ships included. Fires every other battle turn";
 
-        // ------------------------------------------------------------------ fire rate (tactical battles)
-
-        [HarmonyPatch(typeof(BattleSimulationModule_Weapon), nameof(BattleSimulationModule_Weapon.PhaseUpdate))]
-        private static class Cooldown
-        {
-            private static bool Prefix(BattleSimulationModule_Weapon __instance, BattleSimulation simulation)
-            {
-                try
-                {
-                    if (!IsBlast(__instance) || !SquadronControl.IsTactical(simulation)) return true;
-                    int last;
-                    return !lastShotPhase.TryGetValue((ulong)__instance.EncounterEntityGUID, out last) ||
-                           simulation.CurrentPhaseIndex - last >= TurnsBetweenShots;
-                }
-                catch { return true; }
-            }
-        }
-
-        [HarmonyPatch(typeof(BattleSimulationModule_Weapon), "StartShootingPreparation")]
-        private static class Fired
-        {
-            private static void Postfix(BattleSimulationModule_Weapon __instance, BattleSimulation simulation)
-            {
-                try
-                {
-                    if (!IsBlast(__instance) || simulation == null) return;
-                    lastShotPhase[(ulong)__instance.EncounterEntityGUID] = simulation.CurrentPhaseIndex;
-                    Plugin.Log.LogInfo(Phase0Logging.Stamp() + " BLAST ship " + Guid(Deeds.ShipOfModule(__instance)) + " fires its Blast Effect Battery (phase " +
-                                       simulation.CurrentPhaseIndex + ")");
-                }
-                catch { }
-            }
-        }
+        // fire rate: WeaponCadence (one shot every TurnsBetweenShots battle turns; the weapons box shows the wait)
 
         // ------------------------------------------------------------------ impact
 
@@ -156,7 +158,7 @@ namespace TacticalCombat
             foreach (var sec in ship.Sections)
             {
                 if (sec == null || sec.Status != EncounterEntityStatus.Alive || sec.SimulationObject == null) continue;
-                if (!sec.SimulationObject.Tags.Contains("ClassSectionCore")) continue;
+                if (!sec.SimulationObject.Tags.Contains(TagNames.ClassSectionCore)) continue;
                 float cur = sec.GetPropertyValue(Health);
                 float to = Mathf.Max(0f, cur - amount);
                 sec.SetPropertyBaseValue(Health, to, sim);

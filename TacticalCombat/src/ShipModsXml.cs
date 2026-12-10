@@ -29,10 +29,29 @@ namespace TacticalCombat
             public string[] Icons;     // per tier
             public int[] Values;       // per tier (percent or degrees)
             public int MinTier;        // lower tiers do not exist
+            public int MaxTier = 3;    // higher tiers do not exist
             public bool WeaponSlot;    // goes into a weapon slot (and its twin) instead of a support slot
             public int CostFactor = 1; // production and strategic cost multiplier
             public bool NotSmall;      // medium and larger hulls only
+            public bool DefenseSlot;   // goes into a defence slot (and its twin) instead of a support slot
+            public bool FrontOnly;     // front-facing slots only (inactive elsewhere)
+            public string Note;        // extra description sentence
+            public int[] Values2;      // second value per tier ({1} in Text)
+            public float Divisor = 1f; // Values shown divided by this (12.5 % as 125 / 10)
+            public string[] Resources; // per tier strategic resource in place of the era's (null: production only)
+
+            /// <summary>The effect text for a tier, with its values.</summary>
+            public string Describe(int tier)
+            {
+                string v = (Values[tier] / Divisor).ToString("0.#", CultureInfo.InvariantCulture);
+                string v2 = Values2 != null ? Values2[tier].ToString(CultureInfo.InvariantCulture) : "";
+                return string.Format(CultureInfo.InvariantCulture, Text, v, v2);
+            }
         }
+
+        // Ram Prow and Strengthened Superstructure: hull metals, Titanium / Adamantian / Orichalcix (same eras as the
+        // other modules' Hyperium / Antimatter / Quadrinix tiers: the two resource lines come in at the same depth)
+        private static readonly string[] HullResources = { null, "Strategic1", "Strategic3", "Strategic5" };
 
         internal static readonly Kind[] Kinds =
         {
@@ -55,6 +74,23 @@ namespace TacticalCombat
             new Kind { Key = "SquadRelay", Title = "Squadron Relay Array", Text = "+{0}% movement range per turn for this ship's squadrons", Twin = true, NotSmall = true,
                        Values = new[] { 0, 20, 30, 40 }, MinTier = 1,
                        Icons = new[] { "ModuleSupportSquadronOffenseEnhancer1Strategic4Small", "ModuleSupportSquadronOffenseEnhancer1Strategic4Small", "ModuleSupportSquadronOffenseEnhancer1Strategic4Small", "ModuleSupportSquadronOffenseEnhancer1Strategic4Small" } },
+            // Retrothrusters (Inertia.md): stronger Retro thrust, -0.3 R -> -0.4 / -0.5 R. Only Hyperium and Antimatter.
+            new Kind { Key = "Retro", Title = "Retrothrusters", Text = "+{0}% of the move range as Retro thrust (Inertia movement only)", Twin = true,
+                       Values = new[] { 0, 10, 20, 0 }, MinTier = 1, MaxTier = 2,
+                       Icons = new[] { "ModuleSupportFleetEngine1Strategic2", "ModuleSupportFleetEngine1Strategic2", "ModuleSupportFleetEngine2Strategic4", "ModuleSupportFleetEngine2Strategic4" } },
+            // Lateral Thrusters (Inertia.md): stronger port / starboard thrust, 0.1 R -> 0.2 / 0.3 R. Only Hyperium and Antimatter.
+            new Kind { Key = "Lateral", Title = "Lateral Thrusters", Text = "+{0}% of the move range as lateral thrust, port or starboard (Inertia movement only)", Twin = true,
+                       Values = new[] { 0, 10, 20, 0 }, MinTier = 1, MaxTier = 2,
+                       Icons = new[] { "ModuleSupportEngine2Strategic2", "ModuleSupportEngine2Strategic2", "ModuleSupportEngine3Strategic4", "ModuleSupportEngine3Strategic4" } },
+            // Collisions (Inertia.md): Ram Prow and Strengthened Superstructure
+            new Kind { Key = "Ram", Title = "Ram Prow", Text = "Collisions: front hits taken x0.2, front arc +{0}°, +{1}% collision damage dealt", Twin = true, WeaponSlot = true, FrontOnly = true,
+                       Values = new[] { 0, 5, 10, 15 }, Values2 = new[] { 0, 10, 20, 30 }, MinTier = 1, Resources = HullResources,
+                       Note = " Front-facing weapon slots only. Inertia movement only (no collisions in Classic); Strengthened Superstructure does not add to its front protection.",
+                       Icons = new[] { "ModuleDefenseJuggernautTerrans", "ModuleDefenseJuggernautTerrans", "ModuleDefenseJuggernautTimeLords", "ModuleDefenseJuggernautUnfallen" } },
+            new Kind { Key = "Superstructure", Title = "Strengthened Superstructure", Text = "-{0}% collision damage taken", Twin = true, DefenseSlot = true,
+                       Values = new[] { 125, 250, 375, 500 }, Divisor = 10f, Resources = HullResources,
+                       Note = " Inertia movement only (no collisions in Classic). Not added to a Ram Prow's front protection.",
+                       Icons = new[] { "ModuleHullPlating01", "ModuleHullPlating02", "ModuleHullPlating03", "ModuleHullPlating04" } },
         };
 
         private static readonly int[] Production = { 30, 45, 60, 75 };
@@ -78,7 +114,10 @@ namespace TacticalCombat
         }
 
         /// <summary>"Hyperium Firing Range", "Basic Firing Range".</summary>
-        internal static string Title(Kind k, int tier) { return ResourceTitle(Strategic[tier]) + " " + k.Title; }
+        internal static string Title(Kind k, int tier) { return ResourceTitle(StrategicOf(k, tier)) + " " + k.Title; }
+
+        /// <summary>The strategic resource a module tier costs (null: production only).</summary>
+        internal static string StrategicOf(Kind k, int tier) { return k.Resources != null ? k.Resources[tier] : Strategic[tier]; }
 
         // ---- tech tree: one "Combat Modules" entry per Military era instead of every single module
         internal const string EraPrefix = "ModuleTacticalEra";
@@ -97,15 +136,30 @@ namespace TacticalCombat
         private static string EraDescription(int tier)
         {
             var sb = new System.Text.StringBuilder();
-            sb.Append("Unlocked with Military era ").Append(tier + 2).Append(Strategic[tier] != null ? " (each costs one " + ResourceName[tier] + ")" : " (production only)").Append(":\n");
+            // the resources this era's modules cost (most the era's own, Ram Prow and Superstructure a hull metal)
+            var res = new List<string>();
             foreach (var k in Kinds)
-                if (tier >= k.MinTier) sb.Append("- ").Append(Title(k, tier)).Append(": ").Append(string.Format(CultureInfo.InvariantCulture, k.Text, k.Values[tier])).Append('\n');
+            {
+                if (tier < k.MinTier || tier > k.MaxTier) continue;
+                string r = StrategicOf(k, tier);
+                if (r != null && !res.Contains(r)) res.Add(r);
+            }
+            sb.Append("Unlocked with Military era ").Append(tier + 2);
+            if (res.Count == 0) sb.Append(" (production only)");
+            else
+            {
+                sb.Append(" (each costs one ");
+                for (int i = 0; i < res.Count; i++) sb.Append(i == 0 ? "" : " or ").Append(ResourceTitle(res[i]));
+                sb.Append(")");
+            }
+            sb.Append(":\n");
+            foreach (var k in Kinds)
+                if (tier >= k.MinTier && tier <= k.MaxTier) sb.Append("- ").Append(Title(k, tier)).Append(": ").Append(k.Describe(tier)).Append('\n');
             if (tier >= 2) sb.Append("- ").Append(ResourceTitle(Strategic[tier])).Append(" EMP Missiles: disables a ship's weapons and engines for ").Append(tier >= 3 ? "2 turns" : "1 turn").Append('\n');
             sb.Append("- ").Append(tier == 0 ? "Basic" : EscortResource[tier]).Append(" escort modules: shield and hull repair, kinetic, energy, accuracy and squadron bonuses for escorted ships");
             return sb.ToString();
         }
 
-        private static readonly string[] ResourceName = { "", "Hyperium", "Antimatter", "Quadrinix" };
         internal static string ClassOf(Kind k) { return Prefix + k.Key; }
         internal static string InfoName(Kind k, int tier) { return InfoPrefix + k.Key + "T" + tier; }
 
@@ -114,7 +168,7 @@ namespace TacticalCombat
             kind = null; tier = -1;
             if (string.IsNullOrEmpty(name) || !name.StartsWith(Prefix)) return false;
             foreach (var k in Kinds)
-                for (int i = k.MinTier; i < 4; i++)
+                for (int i = k.MinTier; i <= k.MaxTier; i++)
                     if (name == Name(k, i)) { kind = k; tier = i; return true; }
             return false;
         }
@@ -128,15 +182,17 @@ namespace TacticalCombat
             new[] { InfoPrefix + "OnePerType", "One module of this type per ship" },
             new[] { InfoPrefix + "SmallHangar", "Small hulls only, one per ship. Takes a weapon slot and its twin; the twin slot must stay empty" },
             new[] { InfoPrefix + "WeaponTwin", "Takes a weapon slot and its twin; the twin slot must stay empty" },
+            new[] { InfoPrefix + "DefenseTwin", "Takes a defence slot and its twin; the twin slot must stay empty" },
         };
 
         private static List<string> CombatInfoNames()
         {
             var list = new List<string>();
-            foreach (var k in Kinds) for (int t = k.MinTier; t < 4; t++) list.Add(InfoName(k, t));
+            foreach (var k in Kinds) for (int t = k.MinTier; t <= k.MaxTier; t++) list.Add(InfoName(k, t));
             list.Add(SharedInfo[0][0]);
             list.Add(SharedInfo[1][0]);
             list.Add(SharedInfo[3][0]);
+            list.Add(SharedInfo[4][0]);
             return list;
         }
 
@@ -223,25 +279,26 @@ namespace TacticalCombat
                 if (n is XmlElement && ((XmlElement)n).GetAttribute("Name").StartsWith(Prefix)) return 0;
             int added = 0;
             foreach (var k in Kinds)
-                for (int tier = k.MinTier; tier < 4; tier++)
+                for (int tier = k.MinTier; tier <= k.MaxTier; tier++)
                 {
                     var m = doc.CreateElement("SupportModule");
                     m.SetAttribute("Name", Name(k, tier));
                     m.SetAttribute("Family", ClassOf(k));
                     m.SetAttribute("Level", (tier + 1).ToString(CultureInfo.InvariantCulture));
-                    if (Strategic[tier] != null) m.SetAttribute("GuiCategory", "Category" + Strategic[tier]); // strategic tint
+                    string res = StrategicOf(k, tier);
+                    if (res != null) m.SetAttribute("GuiCategory", "Category" + res); // strategic tint
                     Child(doc, m, "Cost", (Production[tier] * k.CostFactor).ToString(CultureInfo.InvariantCulture), "ResourceName", "SystemProduction");
-                    if (Strategic[tier] != null) Child(doc, m, "Cost", k.CostFactor.ToString(CultureInfo.InvariantCulture), "ResourceName", Strategic[tier]).SetAttribute("Instant", "true");
+                    if (res != null) Child(doc, m, "Cost", k.CostFactor.ToString(CultureInfo.InvariantCulture), "ResourceName", res).SetAttribute("Instant", "true");
                     Child(doc, m, "TechnologyPrerequisite", Technology[tier], "Flags", "Edition");
                     if (k.NotSmall) Child(doc, m, "PathPrerequisite", "ClassShip,ShipSizeSmall", "Flags", "Edition").SetAttribute("Inverted", "true");
                     var one = Child(doc, m, "PathPrerequisite", "ClassShip/ClassSection/ClassModule," + ClassOf(k), "Flags", "NoMoreThanOneModuleOfThisType,Edition,Disable");
                     one.SetAttribute("Inverted", "true");
                     Child(doc, m, "SimulationDescriptorReference", null, "Name", "ClassModuleSupport");
-                    if (Strategic[tier] != null) Child(doc, m, "SimulationDescriptorReference", null, "Name", "ModuleTypeStrategic");
+                    if (res != null) Child(doc, m, "SimulationDescriptorReference", null, "Name", "ModuleTypeStrategic");
                     Child(doc, m, "SimulationDescriptorReference", null, "Name", ClassOf(k));
                     Child(doc, m, "SimulationDescriptorReference", null, "Name", InfoName(k, tier));
                     Child(doc, m, "SimulationDescriptorReference", null, "Name", SharedInfo[1][0]);
-                    if (k.Twin) Child(doc, m, "SimulationDescriptorReference", null, "Name", k.WeaponSlot ? SharedInfo[3][0] : SharedInfo[0][0]);
+                    if (k.Twin) Child(doc, m, "SimulationDescriptorReference", null, "Name", k.WeaponSlot ? SharedInfo[3][0] : k.DefenseSlot ? SharedInfo[4][0] : SharedInfo[0][0]);
                     root.AppendChild(m);
                     added++;
                 }
@@ -354,16 +411,17 @@ namespace TacticalCombat
             }
             int added = 0;
             foreach (var k in Kinds)
-                for (int tier = k.MinTier; tier < 4; tier++)
+                for (int tier = k.MinTier; tier <= k.MaxTier; tier++)
                 {
                     string name = Name(k, tier);
                     if (byName.ContainsKey(name)) continue;
                     var g = doc.CreateElement("ExtendedGuiElement");
                     g.SetAttribute("Name", name);
                     Child(doc, g, "Title", Title(k, tier), null, null);
-                    Child(doc, g, "Description", string.Format(CultureInfo.InvariantCulture, k.Text, k.Values[tier]) + "." +
-                          (k.Twin ? (k.WeaponSlot ? " Takes a weapon slot and its twin (the twin must stay empty)." : " Takes a support slot and its twin (the twin must stay empty).") : "") +
-                          (k.NotSmall ? " Medium and large hulls only." : "") + " One of this type per ship.", null, null);
+                    Child(doc, g, "Description", k.Describe(tier) + "." +
+                          (k.Twin ? (k.WeaponSlot ? " Takes a weapon slot and its twin (the twin must stay empty)." : k.DefenseSlot ? " Takes a defence slot and its twin (the twin must stay empty)." : " Takes a support slot and its twin (the twin must stay empty).") : "") +
+                          (k.NotSmall ? " Medium and large hulls only." : "") + (k.Note ?? "") +
+                          (k.Key == "Retro" || k.Key == "Lateral" ? " No effect with the Classic movement model." : "") + " One of this type per ship.", null, null);
                     var icons = Child(doc, g, "Icons", null, null, null);
                     Child(doc, icons, "Icon", null, "Size", "Small").SetAttribute("Path", "Bitmaps/Dynamic/Modules/" + k.Icons[tier]);
                     var sounds = Child(doc, g, "Sounds", null, null, null);
@@ -376,7 +434,7 @@ namespace TacticalCombat
                     // its tooltip line
                     var info = doc.CreateElement("GuiElement");
                     info.SetAttribute("Name", InfoName(k, tier));
-                    Child(doc, info, "Title", string.Format(CultureInfo.InvariantCulture, k.Text, k.Values[tier]), null, null);
+                    Child(doc, info, "Title", k.Describe(tier), null, null);
                     root.AppendChild(info);
                 }
             for (int tier = 0; tier < 4; tier++)

@@ -175,6 +175,11 @@ namespace TacticalCombat
                     __instance.Position = p;
                     __instance.Rotation = r;
                 }
+                if (__instance.EncounterShip != null)
+                {
+                    float exit = Retreat.ExitOffset(Guid(__instance), currentTime); // a retreating ship's warp-out glide
+                    if (exit > 0f) __instance.Position += __instance.Rotation * Vector3.forward * exit;
+                }
             }
         }
 

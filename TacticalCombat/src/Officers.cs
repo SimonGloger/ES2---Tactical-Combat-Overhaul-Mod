@@ -445,9 +445,9 @@ namespace TacticalCombat
         private static int SizeClass(Ship ship)
         {
             var tags = ship.SimulationObject.Tags;
-            if (tags.Contains("ShipSizeHuge") || tags.Contains("ShipSizeJuggernaut")) return 3;
-            if (tags.Contains("ShipSizeLarge")) return 2;
-            if (tags.Contains("ShipSizeMedium")) return 1;
+            if (tags.Contains(TagNames.ShipSizeHuge) || tags.Contains(TagNames.ShipSizeJuggernaut)) return 3;
+            if (tags.Contains(TagNames.ShipSizeLarge)) return 2;
+            if (tags.Contains(TagNames.ShipSizeMedium)) return 1;
             return 0;
         }
 

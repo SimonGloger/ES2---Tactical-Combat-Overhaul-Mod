@@ -287,7 +287,8 @@ namespace TacticalCombat
                 try
                 {
                     if (eventType == EncounterEventType.Attack_PrepareSalvoLaunched) { AddAccuracy(salvo, target, __instance.CurrentTime); OfficerLaunch(salvo); Overcharge.OnLaunch(salvo, __instance); }
-                    else if (boosted.Add(salvo)) { if (!Emp.OnHit(salvo, __instance)) AddDamage(salvo); }
+                    else if (Emp.OnHit(salvo, eventType, target, __instance)) { } // EMP: no damage, disables on the real hit
+                    else if (boosted.Add(salvo)) AddDamage(salvo);
                     if (eventType == EncounterEventType.Attack_PrepareHitTarget) CoreArmour(salvo, target);
                     if (boosted.Count > 20000) boosted.Clear();
                 }
@@ -410,7 +411,7 @@ namespace TacticalCombat
         private static void CoreArmour(BattleSimulationSalvo salvo, IBattleSimulationEntity target)
         {
             var section = (target ?? salvo.SubTarget) as BattleSimulationShipSection;
-            if (section == null || section.Ship == null || section.SimulationObject == null || !section.SimulationObject.Tags.Contains("ClassSectionCore")) return;
+            if (section == null || section.Ship == null || section.SimulationObject == null || !section.SimulationObject.Tags.Contains(TagNames.ClassSectionCore)) return;
             float cut = Officers.Pct(Deeds.GameShipOf(section.Ship), Officers.Kind.Engineering);
             if (cut <= 0f) return;
             float dmg = salvo.GetPropertyValue(EffectiveDamage);

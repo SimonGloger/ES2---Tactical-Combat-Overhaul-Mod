@@ -270,7 +270,7 @@ namespace TacticalCombat
             if (bonuses.TryGetValue("HullRecharge", out pct) && ship.Sections != null)
                 foreach (var s in ship.Sections)
                 {
-                    if (s == null || s.SimulationObject == null || !s.SimulationObject.Tags.Contains("ClassSectionCore")) continue;
+                    if (s == null || s.SimulationObject == null || !s.SimulationObject.Tags.Contains(TagNames.ClassSectionCore)) continue;
                     float max = s.GetPropertyValue(MaxHealthProp), cur = s.GetPropertyValue(HealthProp);
                     float amount = max * pct / 100f;
                     float to = Mathf.Min(max, cur + amount);

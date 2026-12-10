@@ -255,7 +255,8 @@ namespace TacticalCombat
 
                 var w = Gui.GuiService.GetWindow<ShipDesignModalWindow>();
                 if (w == null) return;
-                bool allowChanges = ship.ShipDesign.CanBeEditedBy(Gui.PlayerEmpire);
+                bool captured;
+                bool allowChanges = Editable(ship, out captured);
                 Current = ship;
                 window = w;
                 pendingName = null;
@@ -266,13 +267,33 @@ namespace TacticalCombat
                 titleSearched = false;
                 w.Bind(new GuiShip(ship), new GuiShipDesign(ship.ShipDesign), allowChanges);
                 Gui.GuiService.ShowWindow(w);
-                Plugin.Log.LogInfo("ShipLog: opened for ship " + ship.GUID + " '" + DisplayName(ship) + "'" + (allowChanges ? "" : " (read only)"));
+                Plugin.Log.LogInfo("ShipLog: opened for ship " + ship.GUID + " '" + DisplayName(ship) + "'" + (allowChanges ? (captured ? " (design from elsewhere: editable here, Apply gives the ship its own design)" : "") : " (read only)"));
             }
             catch (System.Exception e)
             {
                 Current = null;
                 Plugin.Log.LogWarning("ShipLog: could not open: " + e);
             }
+        }
+
+        /// <summary>
+        /// Whether the Ship Log may change this ship's layout. The game allows it only for the latest design of a
+        /// model in the player's own design list, so a ship captured or stolen from another empire (or one whose
+        /// design was deleted) stays read only everywhere. In the Ship Log such a ship may be changed too: Apply
+        /// gives it a hidden design of its own (see ApplyForThisShip), so the other empire's design is never touched
+        /// and nothing new appears in the design list. Designs of the player's own that are out of date or locked by
+        /// prerequisites keep the game's rule.
+        /// </summary>
+        private static bool Editable(Ship ship, out bool captured)
+        {
+            captured = false;
+            var design = ship.ShipDesign;
+            if (design == null) return false;
+            if (design.CanBeEditedBy(Gui.PlayerEmpire)) return true;
+            var dod = Gui.PlayerEmpire.GetAgency<DepartmentOfDefense>();
+            if (dod == null || dod.GetLatestShipDesignOfModel(design.Model) != null) return false;
+            captured = true;
+            return true;
         }
 
         private static void Close()
@@ -343,7 +364,11 @@ namespace TacticalCombat
                 {
                     var pc = Gui.GetActivePlayerController();
                     var design = __instance.GuiShipDesign.ShipDesign;
-                    bool own = Current.ShipDesign != null && Current.ShipDesign.Hidden;
+                    // a ship with a design of its own gets a new revision of it; a ship from elsewhere (captured, or
+                    // its hidden design came from another empire) gets a new model of the player's
+                    var dod = __instance.InspectedEmpire.GetAgency<DepartmentOfDefense>();
+                    bool own = Current.ShipDesign != null && Current.ShipDesign.Hidden && dod != null
+                        && dod.GetLatestShipDesignOfModel(Current.ShipDesign.Model) == Current.ShipDesign;
                     var order = new OrderCreateAndApplyShipDesign(__instance.InspectedEmpire.Index, design, Current);
                     if (!own) order.Model = ShipDesign.ModelInvalid; // the server gives it a new model number
                     else order.Model = Current.ShipDesign.Model;
@@ -988,7 +1013,7 @@ namespace TacticalCombat
 
         internal static bool IsSmall(Ship ship)
         {
-            try { return ship != null && ship.SimulationObject.Tags.Contains("ShipSizeSmall"); } catch { return false; }
+            try { return ship != null && ship.SimulationObject.Tags.Contains(TagNames.ShipSizeSmall); } catch { return false; }
         }
 
         /// <summary>' "Honorific" (escort note)' for the ship tooltip's title; "" if neither is set.</summary>

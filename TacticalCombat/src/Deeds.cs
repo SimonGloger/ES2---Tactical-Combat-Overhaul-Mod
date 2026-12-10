@@ -134,9 +134,9 @@ namespace TacticalCombat
         {
             if (ship == null) return 0;
             var tags = ship.SimulationObject.Tags;
-            if (tags.Contains("ShipSizeHuge") || tags.Contains("ShipSizeJuggernaut")) return 3;
-            if (tags.Contains("ShipSizeLarge")) return 2;
-            if (tags.Contains("ShipSizeMedium")) return 1;
+            if (tags.Contains(TagNames.ShipSizeHuge) || tags.Contains(TagNames.ShipSizeJuggernaut)) return 3;
+            if (tags.Contains(TagNames.ShipSizeLarge)) return 2;
+            if (tags.Contains(TagNames.ShipSizeMedium)) return 1;
             return 0;
         }
 
@@ -355,7 +355,7 @@ namespace TacticalCombat
         /// <summary>A kill for this ship: the victim's size, behemoth and pirate deeds (victim may be null: size from the battle).</summary>
         internal static void CreditVictim(Ship killer, Ship victim, int size, bool behemoth)
         {
-            if (victim != null) { size = SizeClass(victim); behemoth = victim.SimulationObject != null && victim.SimulationObject.Tags.Contains("ShipSizeJuggernaut"); }
+            if (victim != null) { size = SizeClass(victim); behemoth = victim.SimulationObject != null && victim.SimulationObject.Tags.Contains(TagNames.ShipSizeJuggernaut); }
             Add(killer, size == 0 ? Key.KillSmall : size == 1 ? Key.KillMediumShip : Key.KillLarge, 1f);
             if (behemoth) Add(killer, Key.KillBehemoth, 1f);
             if (victim != null && victim.Empire is PirateEmpire) Add(killer, Key.KillPirate, 1f);
@@ -397,7 +397,7 @@ namespace TacticalCombat
             if (victim != null && killer.Empire == victim.Empire) return;
             Officers.OnKill(killer);
             CreditKill(killer, h.Type, h.Band);
-            CreditVictim(killer, victim, SquadronControl.SizeClass(dead), dead.SimulationObject != null && dead.SimulationObject.Tags.Contains("ShipSizeJuggernaut"));
+            CreditVictim(killer, victim, SquadronControl.SizeClass(dead), dead.SimulationObject != null && dead.SimulationObject.Tags.Contains(TagNames.ShipSizeJuggernaut));
             int n;
             battleKills.TryGetValue(killer, out n);
             battleKills[killer] = n + 1;

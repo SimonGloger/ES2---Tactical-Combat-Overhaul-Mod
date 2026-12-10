@@ -84,7 +84,7 @@ namespace TacticalCombat
                 {
                     if (!Alive(sq)) continue;
                     Vector3 p;
-                    if (own)
+                    if (own || SquadronControl.Managed(Guid(sq)))
                     {
                         if (SquadronControl.IsDockedAt(Guid(sq), now)) continue;
                         Quaternion r;
@@ -112,8 +112,11 @@ namespace TacticalCombat
                         tex = botIcon;
                     }
                     else tex = UnitCards.TypeIcon(sq, IsBomber(sq));
-                    GUI.color = new Color(0f, 0f, 0f, 0.55f);
-                    GUI.DrawTexture(new Rect(rect.x - 2f, rect.y - 2f, rect.width + 4f, rect.height + 4f), Texture2D.whiteTexture);
+                    if (!bot || tex == null) // the repair module icon reads on its own; a backing box only hid it
+                    {
+                        GUI.color = new Color(0f, 0f, 0f, 0.55f);
+                        GUI.DrawTexture(new Rect(rect.x - 2f, rect.y - 2f, rect.width + 4f, rect.height + 4f), Texture2D.whiteTexture);
+                    }
                     GUI.color = own ? new Color(0.65f, 1f, 0.75f, 1f) : new Color(1f, 0.55f, 0.5f, 1f);
                     if (tex != null) GUI.DrawTexture(rect, tex, ScaleMode.ScaleToFit, true);
                     else GUI.Label(rect, bot ? "R" : IsBomber(sq) ? "B" : "F");
@@ -137,6 +140,24 @@ namespace TacticalCombat
                 if (!Alive(kv.Value) && kv.Value.Status == EncounterEntityStatus.Destroyed) SquadronControl.lostSquadrons.Add(Guid(kv.Value));
             }
             SquadronUnitsVisual.ApplyAll(OwnSquadrons()); // the fighter / bomber models: hidden in the hangar, on the mod's flight
+            foreach (var kv in EnemySquadronPairs())
+                if (!Alive(kv.Value) && kv.Value.Status == EncounterEntityStatus.Destroyed) SquadronControl.lostSquadrons.Add(Guid(kv.Value));
+            SquadronUnitsVisual.ApplyAll(EnemySquadronPairs()); // enemy squadrons run by the mod: the same (others are left alone)
+        }
+
+        /// <summary>Every enemy squadron with its carrier.</summary>
+        internal static IEnumerable<KeyValuePair<GalaxyEncounterShip, GalaxyEncounterModule_Squadron>> EnemySquadronPairs()
+        {
+            var ge = ClientReplay.Active;
+            if (ge == null) yield break;
+            var ships = shipsRef(ge);
+            if (ships == null) yield break;
+            foreach (var ship in ships)
+            {
+                if (ship == null || isPlayerRef(ship) || ship.OwnedSquadrons == null) continue;
+                foreach (var sq in ship.OwnedSquadrons)
+                    if (sq != null) yield return new KeyValuePair<GalaxyEncounterShip, GalaxyEncounterModule_Squadron>(ship, sq);
+            }
         }
 
         internal static float HealthRatio(GalaxyEncounterModule_Squadron s) { return Ratio(s); }
@@ -167,7 +188,7 @@ namespace TacticalCombat
             {
                 if (!TurnGate.Enabled) return;
                 ulong guid = __instance.EncounterEntityGUID;
-                if (!SquadronControl.Controlled.Contains(guid)) return;
+                if (!SquadronControl.Managed(guid)) return;
                 bool docked = SquadronControl.IsDockedAt(guid, currentTime);
                 int id = __instance.GetInstanceID();
                 bool was;
@@ -249,7 +270,7 @@ namespace TacticalCombat
             float bestDist = 14f * Mathf.Max(1f, Screen.height / 1080f);
             foreach (var s in EnemySquadrons())
             {
-                if (!Alive(s)) continue;
+                if (!Alive(s) || SquadronControl.IsDocked(Guid(s))) continue; // in its hangar: not there to click
                 Vector3 sp = cam.WorldToScreenPoint(s.Position);
                 if (sp.z <= 0f) continue;
                 float d = Vector2.Distance(new Vector2(sp.x, sp.y), new Vector2(mouse.x, mouse.y));
@@ -484,6 +505,10 @@ namespace TacticalCombat
         }
 
         private static Vector2 listScroll;
+        private static GalaxyEncounterShip scrollOf;
+
+        /// <summary>Rows shown before the squadron box scrolls.</summary>
+        private const int MaxVisibleRows = 6;
 
         /// <param name="maxBottom">lowest y the box may reach (more squadrons scroll)</param>
         /// <param name="readOnly">deployment: just the hangars, no orders</param>
@@ -491,6 +516,7 @@ namespace TacticalCombat
         {
             PanelRect = new Rect(0, 0, 0, 0);
             if (ship == null || !Planning.IsOwn(ship)) return;
+            if (scrollOf != ship) { scrollOf = ship; listScroll = Vector2.zero; }
             if (textStyle == null)
             {
                 textStyle = new GUIStyle(GUI.skin.label) { fontSize = 15, fontStyle = FontStyle.Bold, wordWrap = false, clipping = TextClipping.Clip };
@@ -509,7 +535,7 @@ namespace TacticalCombat
             float hdr = GameSkin.HeaderHeight(true);
             // anchored to the bottom (just above the game's Skip / Quit Battle buttons), growing upwards to 'y'
             float bottom = maxBottom;
-            float h = Mathf.Min(hdr + list.Count * rowH + 6f, bottom - y);
+            float h = Mathf.Min(hdr + Mathf.Min(list.Count, MaxVisibleRows) * rowH + 6f, bottom - y);
             if (h < hdr + rowH * 0.5f) return;
             y = bottom - h;
             PanelRect = new Rect(x, y, w, h);
@@ -615,18 +641,21 @@ namespace TacticalCombat
             if (hangarBuffer.Count == 0) return;
             const float rowH = 48f, icon = 40f, w = 377f;
             float hdr = GameSkin.HeaderHeight(true);
-            float h = Mathf.Min(hdr + hangarBuffer.Count * rowH + 6f, maxBottom - y);
+            float h = Mathf.Min(hdr + Mathf.Min(hangarBuffer.Count, MaxVisibleRows) * rowH + 6f, maxBottom - y);
             if (h < hdr + rowH * 0.5f) return;
             y = maxBottom - h;
             PanelRect = new Rect(x, y, w, h);
             GameSkin.Box(PanelRect, "Squadrons", "In their hangars; orders once the battle starts");
-            float ry = y + hdr;
+            var view = new Rect(x + 4f, y + hdr, w - 8f, h - hdr - 4f);
+            bool scrolls = hangarBuffer.Count * rowH > view.height + 0.5f;
+            var content = new Rect(0, 0, view.width - (scrolls ? 18f : 0f), hangarBuffer.Count * rowH);
+            listScroll = GUI.BeginScrollView(view, listScroll, content);
+            float ry = 0f;
             GuiEditionModule hovered = null;
-            Vector2 mouse = Event.current.mousePosition;
+            Vector2 mouse = Event.current.mousePosition; // in the scroll view's coordinates
             foreach (var m in hangarBuffer)
             {
-                if (ry + rowH > y + h + 1f) break;
-                var row = new Rect(x + 4f, ry, w - 8f, rowH - 4f);
+                var row = new Rect(0f, ry, content.width, rowH - 4f);
                 var def = (SquadronModuleDefinition)m.Definition;
                 bool bomber = def.Type == SquadronModuleDefinition.SquadronType.Bomber;
                 var gm = GameTooltip.Wrap(m);
@@ -640,7 +669,8 @@ namespace TacticalCombat
                 if (row.Contains(mouse) && gm != null) hovered = gm;
                 ry += rowH;
             }
-            if (Event.current.type == EventType.Repaint && hovered != null)
+            GUI.EndScrollView();
+            if (Event.current.type == EventType.Repaint && hovered != null && view.Contains(Event.current.mousePosition))
             {
                 Vector3 mp = UnityEngine.Input.mousePosition;
                 GameTooltip.Show(GameTooltip.ModuleClass, hovered, GameTooltip.Title(hovered), ship.Empire, new Vector2(mp.x, Screen.height - mp.y), 0.5f, PanelRect);

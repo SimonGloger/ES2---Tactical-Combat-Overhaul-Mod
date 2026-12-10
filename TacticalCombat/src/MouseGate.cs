@@ -76,6 +76,11 @@ namespace TacticalCombat
         public static bool GetMouseButtonUp(int button) { return UnityEngine.Input.GetMouseButtonUp(button) && !Owns(button); }
         public static bool GetMouseButton(int button) { return UnityEngine.Input.GetMouseButton(button) && !Owns(button); }
 
+        // the wheel over one of the mod's boxes scrolls the box, not the camera
+        private static bool WheelOnPanel(string axis) { return axis == "Mouse ScrollWheel" && WeaponPlanning.MouseOverPanel(); }
+        public static float GetAxis(string axis) { return WheelOnPanel(axis) ? 0f : UnityEngine.Input.GetAxis(axis); }
+        public static float GetAxisRaw(string axis) { return WheelOnPanel(axis) ? 0f : UnityEngine.Input.GetAxisRaw(axis); }
+
         [HarmonyPatch]
         private static class CameraInputPatch
         {
@@ -109,7 +114,7 @@ namespace TacticalCombat
                     foreach (var ins in PatchProcessor.ReadMethodBody(m))
                     {
                         var mi = ins.Value as MethodInfo;
-                        if (mi != null && mi.DeclaringType == typeof(UnityEngine.Input) && mi.Name.StartsWith("GetMouseButton"))
+                        if (mi != null && mi.DeclaringType == typeof(UnityEngine.Input) && (mi.Name.StartsWith("GetMouseButton") || mi.Name.StartsWith("GetAxis")))
                             return true;
                     }
                 }
@@ -127,6 +132,8 @@ namespace TacticalCombat
                         if (mi.Name == "GetMouseButtonDown") ins.operand = AccessTools.Method(typeof(MouseGate), nameof(GetMouseButtonDown));
                         else if (mi.Name == "GetMouseButtonUp") ins.operand = AccessTools.Method(typeof(MouseGate), nameof(GetMouseButtonUp));
                         else if (mi.Name == "GetMouseButton") ins.operand = AccessTools.Method(typeof(MouseGate), nameof(GetMouseButton));
+                        else if (mi.Name == "GetAxis") ins.operand = AccessTools.Method(typeof(MouseGate), nameof(GetAxis));
+                        else if (mi.Name == "GetAxisRaw") ins.operand = AccessTools.Method(typeof(MouseGate), nameof(GetAxisRaw));
                     }
                     yield return ins;
                 }

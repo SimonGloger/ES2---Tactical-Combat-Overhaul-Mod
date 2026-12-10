@@ -85,6 +85,7 @@ namespace TacticalCombat
                 if (Squads.IsEscort(e, out cap)) continue;
                 var info = EscortAuras.Find(e.EncounterShip != null ? e.EncounterShip.Ship : null);
                 if (info == null || info.Effect == null || info.TwinBlocked) continue;
+                if (info.Target == EscortXml.PackTarget) continue; // a Pack Lead ship leads a pack (EnemyPacks), it escorts nobody
                 // the best capital with room (same side: the enemy's own ships) of the escort's own flotilla; failing
                 // that one close by. Never one across the field: the escort would fly through the other deployment
                 // zones in the first turn.

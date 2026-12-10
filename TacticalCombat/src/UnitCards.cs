@@ -102,9 +102,9 @@ namespace TacticalCombat
         private static void Bar(Rect r, float fraction, Color fill)
         {
             var old = GUI.color;
-            GUI.color = new Color(0f, 0f, 0f, 0.6f);
+            GUI.color = Fa(new Color(0f, 0f, 0f, 0.6f));
             GUI.DrawTexture(r, white);
-            GUI.color = fill;
+            GUI.color = Fa(fill);
             GUI.DrawTexture(new Rect(r.x, r.y, r.width * Mathf.Clamp01(fraction), r.height), white);
             GUI.color = old;
         }
@@ -204,13 +204,250 @@ namespace TacticalCombat
         private const float CardW = 170f, Gap = 6f, Top = 100f, Margin = 16f; // Margin: as the left column's boxes
         private const float HalfW = (CardW - Gap) / 2f;
 
+        /// <summary>Rows sized to fit on screen; past this many the column scrolls instead of squeezing the cards.</summary>
+        private const int MaxRows = 12;
+        private const float BarW = 12f, FadeSlices = 10f;
+
+        /// <summary>Lowest y of the columns: clear of the bottom corners' buttons (end turn, warp in, quit).</summary>
+        private static float Bottom { get { return Screen.height - 128f - 24f - 16f; } }
+
         private static float CardHeight(List<Row> rows)
         {
-            float bottom = Screen.height - 128f - 24f - 16f; // keep clear of the end-turn button
+            int n = Mathf.Min(rows.Count, MaxRows);
             int breaks = 0;
-            foreach (var row in rows) if (row.NewFlotilla) breaks++;
+            for (int i = 1; i < n; i++) if (rows[i].NewFlotilla) breaks++;
             // rows x (card + gap) plus a third of a card between flotillas
-            return Mathf.Clamp((bottom - Top - rows.Count * Gap) / (rows.Count + breaks / 3f), 64f, 118f);
+            return Mathf.Clamp((Bottom - Top - n * Gap) / (n + breaks / 3f), 64f, 118f);
+        }
+
+        /// <summary>How many rows, starting at 'first', fit between Top and Bottom (at least one).</summary>
+        private static int Fit(List<Row> rows, int first, float cardH)
+        {
+            float y = Top;
+            int n = 0;
+            for (int i = first; i < rows.Count; i++)
+            {
+                if (i > first && rows[i].NewFlotilla) y += cardH / 3f;
+                if (y + cardH > Bottom + 0.5f) break;
+                y += cardH + Gap;
+                n++;
+            }
+            return Mathf.Max(1, n);
+        }
+
+        private static int MaxFirst(List<Row> rows, float cardH)
+        {
+            for (int f = 0; f < rows.Count; f++) if (f + Fit(rows, f, cardH) >= rows.Count) return f;
+            return 0;
+        }
+
+        private class Scroll { public int First; public GalaxyEncounterShip Followed; public bool Dragging; public float Drag; }
+        private static readonly Scroll ownScroll = new Scroll(), enemyScroll = new Scroll();
+
+        // drawing a faded row: everything drawn at this alpha, no clicks, no rects recorded
+        private static float alphaMul = 1f;
+        private static bool drawOnly;
+        private static Color Fa(Color c) { return alphaMul >= 1f ? c : new Color(c.r, c.g, c.b, c.a * alphaMul); }
+
+        /// <summary>The ship whose card the column keeps in view: the selected one (own: the selection's lead ship).</summary>
+        private static GalaxyEncounterShip Focus(bool own)
+        {
+            if (!own) return Planning.SelectedEnemy;
+            if (Deployment.Active)
+            {
+                if (Deployment.Selected != null) return Deployment.Selected.Ship;
+                return Deployment.Group.Count > 0 ? Deployment.Group[0].Ship : null;
+            }
+            if (Planning.Selected != null) return Planning.Selected;
+            return Planning.Group.Count > 0 ? Planning.Group[0] : null;
+        }
+
+        private static int RowOf(List<Row> rows, GalaxyEncounterShip s, bool own)
+        {
+            if (s == null) return -1;
+            for (int i = 0; i < rows.Count; i++)
+            {
+                var r = rows[i];
+                if (r.Big == s || r.SmallA == s || r.SmallB == s) return i;
+                List<GalaxyEncounterShip> list;
+                if (own && r.Big != null && ownEscorts != null && r.Big.IsValid() && ownEscorts.TryGetValue(r.Big.EncounterShip.EncounterEntityGUID, out list) && list.Contains(s)) return i;
+            }
+            return -1;
+        }
+
+        /// <summary>Rows drawn in full from 'first' (the faded first / last rows not counted).</summary>
+        private static void FullRange(List<Row> rows, int first, float cardH, out int from, out int to)
+        {
+            int fit = Fit(rows, first, cardH);
+            from = first > 0 && fit > 1 ? first + 1 : first;
+            to = first + fit - 1;
+            if (first + fit < rows.Count && to > from) to--;
+        }
+
+        /// <summary>A newly selected ship's row is scrolled into the fully drawn part of the column.</summary>
+        private static void Follow(List<Row> rows, bool own, float cardH, Scroll sc, int maxFirst)
+        {
+            var focus = Focus(own);
+            if (focus == sc.Followed) return;
+            sc.Followed = focus;
+            int idx = RowOf(rows, focus, own);
+            if (idx < 0) return;
+            for (int guard = 0; guard <= rows.Count; guard++)
+            {
+                int from, to;
+                FullRange(rows, sc.First, cardH, out from, out to);
+                if (idx < from && sc.First > 0) sc.First--;
+                else if (idx > to && sc.First < maxFirst) sc.First++;
+                else break;
+            }
+        }
+
+        // the row drawn in horizontal slices, each more transparent towards the column's end (down: the bottom,
+        // up: the top)
+        private static void DrawFaded(Row row, bool own, float cardsX, float y, float cardH, bool down)
+        {
+            // picture only, no controls: drawn when painting, skipped for layout and input events (ten slices of a
+            // full row on every GUI event doubled the unit cards' garbage)
+            if (Event.current.type != EventType.Repaint) return;
+            float sh = cardH / FadeSlices;
+            var oldColor = GUI.color;
+            drawOnly = true;
+            for (int k = 0; k < FadeSlices; k++)
+            {
+                float t = (k + 0.5f) / FadeSlices;
+                alphaMul = Mathf.Lerp(0.85f, 0.03f, down ? t : 1f - t);
+                GUI.color = new Color(1f, 1f, 1f, alphaMul);
+                GUI.BeginGroup(new Rect(0f, y + k * sh, Screen.width, sh));
+                DrawRow(row, own, cardsX, -k * sh, cardH);
+                GUI.EndGroup();
+            }
+            drawOnly = false;
+            alphaMul = 1f;
+            GUI.color = oldColor;
+        }
+
+        /// <summary>
+        /// One column of rows: from the scroll position, as many rows as fit. With more rows below, the last one
+        /// shown fades out downwards; with rows above, the first one fades out upwards. A click on a faded row
+        /// scrolls that way. A scroll bar (its thumb can be dragged) sits on the column's screen-edge side, the mouse
+        /// wheel over the column scrolls it a row per notch, and a newly selected ship's card is scrolled into view.
+        /// </summary>
+        private static void DrawColumn(List<Row> rows, bool own, float cardH, float cardsX, float barX, bool scrolls, List<Rect> rects)
+        {
+            var sc = own ? ownScroll : enemyScroll;
+            int maxFirst = MaxFirst(rows, cardH);
+            sc.First = Mathf.Clamp(sc.First, 0, maxFirst);
+            var ev = Event.current;
+            if (ev.type == EventType.Layout || ev.type == EventType.Repaint) Follow(rows, own, cardH, sc, maxFirst);
+            int fit = Fit(rows, sc.First, cardH);
+            bool more = sc.First + fit < rows.Count;
+            bool above = sc.First > 0 && fit > 1;
+
+            float y = Top;
+            float lastBottom = Top;
+            int step = 0;
+            for (int i = sc.First; i < sc.First + fit; i++)
+            {
+                var row = rows[i];
+                if (i > sc.First && row.NewFlotilla) y += cardH / 3f;
+                bool fadeDown = more && i == sc.First + fit - 1;
+                bool fadeUp = above && i == sc.First;
+                if (!fadeDown && !fadeUp) DrawRow(row, own, cardsX, y, cardH);
+                else
+                {
+                    DrawFaded(row, own, cardsX, y, cardH, fadeDown);
+                    var fr = new Rect(cardsX, y, CardW, cardH);
+                    rects.Add(fr);
+                    if (ev.type == EventType.MouseDown && ev.button == 0 && fr.Contains(ev.mousePosition)) { step = fadeDown ? 1 : -1; ev.Use(); }
+                }
+                lastBottom = y + cardH;
+                y += cardH + Gap;
+            }
+            if (step != 0) sc.First = Mathf.Clamp(sc.First + step, 0, maxFirst);
+
+            if (scrolls)
+            {
+                // the full column height, whatever rows show: the visible rows' extent changes with the flotilla gaps
+                // among them, and a bar sized to it grew and shrank while scrolling
+                var bar = new Rect(barX, Top, BarW, Bottom - Top);
+                rects.Add(bar);
+                // held on the bar (thumb drag, or the track): the thumb follows the mouse smoothly and the cards
+                // snap to the nearest row; released, the thumb snaps too
+                if (ev.type == EventType.MouseDown && ev.button == 0 && bar.Contains(ev.mousePosition)) { sc.Dragging = true; sc.Drag = sc.First; }
+                if (ev.rawType == EventType.MouseUp) sc.Dragging = false;
+                float v = GUI.VerticalScrollbar(bar, sc.Dragging ? sc.Drag : sc.First, fit, 0f, rows.Count);
+                if (sc.Dragging) sc.Drag = Mathf.Clamp(v, 0f, maxFirst);
+                int nv = Mathf.Clamp(Mathf.RoundToInt(v), 0, maxFirst);
+                if (nv != sc.First) sc.First = nv;
+            }
+            if (ev.type == EventType.ScrollWheel && maxFirst > 0)
+            {
+                var column = Rect.MinMaxRect(Mathf.Min(cardsX, barX), Top, Mathf.Max(cardsX + CardW, barX + BarW), lastBottom);
+                bool over = column.Contains(ev.mousePosition);
+                for (int i = 0; !over && i < rects.Count; i++) over = rects[i].Contains(ev.mousePosition);
+                if (over)
+                {
+                    sc.First = Mathf.Clamp(sc.First + (ev.delta.y > 0f ? 1 : -1), 0, maxFirst);
+                    ev.Use();
+                }
+            }
+        }
+
+        private static void DrawRow(Row row, bool own, float x, float y, float cardH)
+        {
+            if (own) DrawOwnRow(row, x, y, cardH);
+            else DrawEnemyRow(row, x, y, cardH);
+        }
+
+        private static void DrawEnemyRow(Row row, float x, float y, float cardH)
+        {
+            if (row.Big != null) Card(row.Big, new Rect(x, y, CardW, cardH), false, enemyRects);
+            else
+            {
+                // mirrored order; a single small card sits at the left edge like the big ones
+                if (row.SmallB != null)
+                {
+                    Card(row.SmallA, new Rect(x + HalfW + Gap, y, HalfW, cardH), true, enemyRects);
+                    Card(row.SmallB, new Rect(x, y, HalfW, cardH), true, enemyRects);
+                }
+                else Card(row.SmallA, new Rect(x, y, HalfW, cardH), true, enemyRects);
+            }
+        }
+
+        private static void DrawOwnRow(Row row, float x, float y, float cardH)
+        {
+            var escorts = ownEscorts;
+            var squadrons = drawOnly ? null : ownSquadrons; // no squadron buttons on the faded row
+            if (row.Big != null)
+            {
+                var r = new Rect(x, y, CardW, cardH);
+                Card(row.Big, r, false, cardRects);
+                // squadron icons hang off the card's left side; each escort card (with its own squadrons) further left
+                float edge = x - SquadronIcons(row.Big, x, y, cardH, squadrons);
+                List<GalaxyEncounterShip> list;
+                if (escorts != null && escorts.TryGetValue(row.Big.EncounterShip.EncounterEntityGUID, out list))
+                    for (int k = 0; k < list.Count; k++)
+                    {
+                        var er = new Rect(edge - Gap - HalfW, y, HalfW, cardH);
+                        Card(list[k], er, true, cardRects);
+                        edge = er.x - SquadronIcons(list[k], er.x, y, cardH, squadrons);
+                    }
+            }
+            else
+            {
+                // small ships: their squadrons hang off the row's left side too (A's first, then B's)
+                // a lone small ship sits on the right, flush with the column's edge
+                float ax = row.SmallB == null ? x + HalfW + Gap : x;
+                var ra = new Rect(ax, y, HalfW, cardH);
+                Card(row.SmallA, ra, true, cardRects);
+                float used = SquadronIcons(row.SmallA, ax, y, cardH, squadrons);
+                if (row.SmallB != null)
+                {
+                    var rb = new Rect(x + HalfW + Gap, y, HalfW, cardH);
+                    Card(row.SmallB, rb, true, cardRects);
+                    SquadronIcons(row.SmallB, x - used, y, cardH, squadrons);
+                }
+            }
         }
 
         private static void EnsureStyles()
@@ -249,24 +486,10 @@ namespace TacticalCombat
             EnsureStyles();
             if (rows.Count == 0) return 0f;
             float cardH = CardHeight(rows);
-            const float x = Margin;
-            float y = Top;
-            foreach (var row in rows)
-            {
-                if (row.NewFlotilla) y += cardH / 3f;
-                if (row.Big != null) Card(row.Big, new Rect(x, y, CardW, cardH), false, enemyRects);
-                else
-                {
-                    // mirrored order; a single small card sits at the left edge like the big ones
-                    if (row.SmallB != null)
-                    {
-                        Card(row.SmallA, new Rect(x + HalfW + Gap, y, HalfW, cardH), true, enemyRects);
-                        Card(row.SmallB, new Rect(x, y, HalfW, cardH), true, enemyRects);
-                    }
-                    else Card(row.SmallA, new Rect(x, y, HalfW, cardH), true, enemyRects);
-                }
-                y += cardH + Gap;
-            }
+            bool scrolls = MaxFirst(rows, cardH) > 0;
+            // scroll bar on the screen-edge side, left of the enemy cards
+            float x = Margin + (scrolls ? BarW + Gap : 0f);
+            DrawColumn(rows, false, cardH, x, Margin, scrolls, enemyRects);
             PackBorders(enemyAt);
             return x + CardW;
         }
@@ -302,51 +525,14 @@ namespace TacticalCombat
                 ownSquadrons = DeployedSquadrons();
             }
             var rows = ownRows;
-            var escorts = ownEscorts;
-            var squadrons = ownSquadrons;
             if (rows == null || rows.Count == 0) return;
             EnsureStyles();
 
             float cardH = CardHeight(rows);
-            float x = Screen.width - CardW - Margin;
-
-            float y = Top;
-            for (int i = 0; i < rows.Count; i++)
-            {
-                var row = rows[i];
-                if (row.NewFlotilla) y += cardH / 3f;
-                if (row.Big != null)
-                {
-                    var r = new Rect(x, y, CardW, cardH);
-                    Card(row.Big, r, false, cardRects);
-                    // squadron icons hang off the card's left side; each escort card (with its own squadrons) further left
-                    float edge = x - SquadronIcons(row.Big, x, y, cardH, squadrons);
-                    List<GalaxyEncounterShip> list;
-                    if (escorts.TryGetValue(row.Big.EncounterShip.EncounterEntityGUID, out list))
-                        for (int k = 0; k < list.Count; k++)
-                        {
-                            var er = new Rect(edge - Gap - HalfW, y, HalfW, cardH);
-                            Card(list[k], er, true, cardRects);
-                            edge = er.x - SquadronIcons(list[k], er.x, y, cardH, squadrons);
-                        }
-                }
-                else
-                {
-                    // small ships: their squadrons hang off the row's left side too (A's first, then B's)
-                    // a lone small ship sits on the right, flush with the screen edge
-                    float ax = row.SmallB == null ? x + HalfW + Gap : x;
-                    var ra = new Rect(ax, y, HalfW, cardH);
-                    Card(row.SmallA, ra, true, cardRects);
-                    float used = SquadronIcons(row.SmallA, ax, y, cardH, squadrons);
-                    if (row.SmallB != null)
-                    {
-                        var rb = new Rect(x + HalfW + Gap, y, HalfW, cardH);
-                        Card(row.SmallB, rb, true, cardRects);
-                        SquadronIcons(row.SmallB, x - used, y, cardH, squadrons);
-                    }
-                }
-                y += cardH + Gap;
-            }
+            bool scrolls = MaxFirst(rows, cardH) > 0;
+            // scroll bar on the screen-edge side, right of your cards
+            float x = Screen.width - CardW - Margin - (scrolls ? BarW + Gap : 0f);
+            DrawColumn(rows, true, cardH, x, Screen.width - Margin - BarW, scrolls, cardRects);
             PackBorders(ownAt);
         }
 
@@ -526,20 +712,23 @@ namespace TacticalCombat
         }
 
         private static readonly GUIStyle[] nameSizes = new GUIStyle[4];
-        private static readonly Dictionary<string, int> fitCache = new Dictionary<string, int>();
+        private static readonly Dictionary<int, Dictionary<string, int>> fitCache = new Dictionary<int, Dictionary<string, int>>();
 
         /// <summary>The name style, a size or three smaller when the text would not fit the card's width.</summary>
         private static GUIStyle NameStyleFor(string text, float width)
         {
             int key;
-            string ck = text + "|" + Mathf.RoundToInt(width);
-            if (!fitCache.TryGetValue(ck, out key))
+            // keyed by width, then text: no key string built per call (this runs for every card on every GUI event)
+            int wk = Mathf.RoundToInt(width);
+            Dictionary<string, int> byText;
+            if (!fitCache.TryGetValue(wk, out byText)) fitCache[wk] = byText = new Dictionary<string, int>();
+            if (!byText.TryGetValue(text, out key))
             {
-                if (fitCache.Count > 500) fitCache.Clear();
+                if (byText.Count > 500) byText.Clear();
                 key = 0;
                 var gc = new GUIContent(text);
                 while (key < 3 && NameSize(key).CalcSize(gc).x > width) key++;
-                fitCache[ck] = key;
+                byText[text] = key;
             }
             return NameSize(key);
         }
@@ -581,12 +770,15 @@ namespace TacticalCombat
 
         private static void Card(GalaxyEncounterShip s, Rect r, bool narrow, List<Rect> rects)
         {
-            rects.Add(r);
-            (rects == enemyRects ? enemyAt : ownAt)[s] = r;
+            if (!drawOnly)
+            {
+                rects.Add(r);
+                (rects == enemyRects ? enemyAt : ownAt)[s] = r;
+            }
             bool alive = Deployment.Active || s.IsValid(); // before the warp-in ships are not "alive" yet
             bool selected = Planning.IsSelected(s) || s == Planning.SelectedEnemy || (Deployment.Active && Deployment.IsSelected(s));
             var old = GUI.color;
-            GUI.color = alive ? Color.white : DeadTint;
+            GUI.color = Fa(alive ? Color.white : DeadTint);
             GameSkin.Box(r);
             if (selected) GameSkin.Highlight(r);
 
@@ -609,10 +801,10 @@ namespace TacticalCombat
             if (!alive)
             {
                 // destroyed: greyed out, dark veil over the image, no bars
-                GUI.color = new Color(0f, 0f, 0f, 0.55f);
+                GUI.color = Fa(new Color(0f, 0f, 0f, 0.55f));
                 GUI.DrawTexture(imgRect, white);
-                GUI.color = new Color(0.75f, 0.75f, 0.75f, 0.9f);
-                Shadowed(new Rect(imgRect.x, imgRect.y + imgRect.height * 0.5f - 10f, imgRect.width, 20f), "Lost", numberStyle);
+                GUI.color = Fa(new Color(0.75f, 0.75f, 0.75f, 0.9f));
+                Shadowed(new Rect(imgRect.x, imgRect.y + imgRect.height * 0.5f - 10f, imgRect.width, 20f), s.EncounterShip != null && Retreat.Gone(s.EncounterShip.EncounterEntityGUID) ? "Retreated" : "Lost", numberStyle);
                 GUI.color = old;
                 return;
             }
@@ -631,13 +823,14 @@ namespace TacticalCombat
                     // hull and shields on their own strip between the image and the bars
                     var nr = new Rect(imgRect.x, imgRect.yMax + 1f, imgRect.width, stripH - 1f);
                     var oldC = GUI.color;
-                    GUI.color = new Color(0f, 0f, 0f, 0.6f);
+                    GUI.color = Fa(new Color(0f, 0f, 0f, 0.6f));
                     GUI.DrawTexture(nr, white);
                     GUI.color = oldC;
                     string text = NumberText(s, narrow, hp, sh, shMax > 0f);
                     Shadowed(nr, text, numberStyle);
                 }
             }
+            if (drawOnly) return; // the faded last row of a scrolling column: picture only
             AttackRuns.DrawCardBadges(s, imgRect);
             Stealth.DrawCardTag(s, imgRect);
 

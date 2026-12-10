@@ -58,7 +58,6 @@ namespace TacticalCombat
 
         // ------------------------------------------------------------------ unlock (server, every turn start)
 
-        private static readonly HashSet<string> posted = new HashSet<string>();
 
         [HarmonyPatch(typeof(DepartmentOfDefense), "ServerAutoUpgradeUnlockableShipDesigns")]
         private static class Unlock
@@ -85,8 +84,7 @@ namespace TacticalCombat
                         string dn = DesignPrefix + hn;
                         ShipDesignDefinition def;
                         if (!designs.TryGetValue(dn, out def)) continue;
-                        string key = empire.Index + "|" + dn;
-                        if (!posted.Add(key)) return; // asked already this session
+                        if (!AiVariants.MayPost(empire.Index, dn)) return; // asked lately
                         empire.PlayerControllers.Server.PostOrder(new OrderUnlockShipDesign(empire.Index, dn));
                         Plugin.Log.LogInfo("AiEscortClass: empire " + empire.Index + " (" + empire.LocalizedName + ") gets the Escort-class design " + dn);
                         return;
@@ -96,13 +94,13 @@ namespace TacticalCombat
             }
         }
 
-        internal static void ClearSession() { posted.Clear(); }
 
         // ------------------------------------------------------------------ the AI prefers it for small Support
 
         private static System.Func<object, object> snapshotOf;
         private static System.Func<object, string> roleOf;
         private static System.Func<object, float> pointsOf;
+        private static System.Func<object, object> shipRoleOf;
         private static object supportRole;
 
         /// <summary>From AiModules once the AI assembly is loaded.</summary>
@@ -122,6 +120,7 @@ namespace TacticalCombat
                 snapshotOf = Compile<object>(data, "ShipDesignSnapshot");
                 roleOf = Compile<string>(snap, "Role");
                 pointsOf = Compile<float>(snap, "CommandPoints");
+                shipRoleOf = Compile<object>(snap, "ShipRole");
                 supportRole = System.Enum.Parse(roleType, "Support");
                 var prefix = typeof(AiEscortClass).GetMethod(nameof(Prefer), BindingFlags.Static | BindingFlags.NonPublic).MakeGenericMethod(snap, roleType);
                 harmony.Patch(target, prefix: new HarmonyMethod(prefix));
@@ -142,14 +141,29 @@ namespace TacticalCombat
         {
             try
             {
-                if (commandPoint != 1f || !Equals(shipRole, supportRole)) return true;
                 var list = snapshots as IList;
                 if (list == null) return true;
+                if (!Equals(shipRole, supportRole))
+                {
+                    // the AI's own design of a kind is never one of the mod's variants (they have their own pass, AiVariants)
+                    for (int i = 0; i < list.Count; i++)
+                    {
+                        var s = snapshotOf(list[i]);
+                        if (s == null || pointsOf(s) != commandPoint || !Equals(shipRoleOf(s), shipRole) || AiVariants.IsVariantSnapshot(s)) continue;
+                        __result = (TSnap)s;
+                        return false;
+                    }
+                    return true;
+                }
+                object fallback = null;
                 for (int i = 0; i < list.Count; i++)
                 {
                     var s = snapshotOf(list[i]);
-                    if (s != null && roleOf(s) == SupportHull.RoleName && pointsOf(s) == commandPoint) { __result = (TSnap)s; return false; }
+                    if (s == null || pointsOf(s) != commandPoint || AiPackLead.IsPackLeadSnapshot(s) || AiVariants.IsVariantSnapshot(s)) continue; // Pack Lead and variant designs have their own pass
+                    if (commandPoint == 1f && roleOf(s) == SupportHull.RoleName) { __result = (TSnap)s; return false; }
+                    if (fallback == null && Equals(shipRoleOf(s), shipRole)) fallback = s;
                 }
+                if (fallback != null) { __result = (TSnap)fallback; return false; }
             }
             catch { }
             return true;

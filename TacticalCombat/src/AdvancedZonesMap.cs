@@ -123,7 +123,8 @@ namespace TacticalCombat
             if (group == null || group.Setup == null) return;
             EncounterPlayDefinition play = null;
             try { play = window.SelectedPlayerPlayDefinition; } catch { }
-            var layout = DeploymentLayouts.For(DeploymentLayouts.PlayName(play));
+            var baseLayout = DeploymentLayouts.For(DeploymentLayouts.PlayName(play));
+            var layout = DeploymentLayouts.Shown(baseLayout); // x the arena factor under Inertia, as the battle places them
 
             // what is shown: card layout, occupied flotillas, reinforcements, map size
             var setups = group.Setup.FlotillaSetups;
@@ -147,7 +148,7 @@ namespace TacticalCombat
             float xr = screen.FrameAnchor != null ? screen.FrameAnchor.PercentRight * W * 0.01f : W;
             if (xr - xl < 10f) { xl = 0f; xr = W; }
 
-            float front = DeploymentLayouts.Front, depth = DeploymentLayouts.Depth, halfW = DeploymentLayouts.Width * 0.5f;
+            float front = DeploymentLayouts.ShownFront, depth = DeploymentLayouts.Depth, halfW = DeploymentLayouts.Width * 0.5f;
             float spanF = front + 700f + depth, spanL = 800f;
             foreach (var z in layout.Zones)
             {
@@ -170,6 +171,12 @@ namespace TacticalCombat
                 float gap = 2f * front - spec.Advance;
                 float zoneFront = -(front - spec.Advance);
                 Label(screen, li++, P((zoneFront + front) * 0.5f, spec.Lateral), "Zone " + (i + 1) + (occ ? "   gap " + gap.ToString("0") : "  (empty)"), occ ? LabelColor : EmptyLabel);
+                if (occ)
+                {
+                    float share, course;
+                    StartingSpeeds.Zone(baseLayout, 2 - i, out share, out course); // as Deployment, flotilla i
+                    StartArrow(screen, ref ci, ref li, spec, share, course);
+                }
                 zonesLog.Append("  zone ").Append(i + 1).Append(occ ? "" : " (empty)").Append(": advance ").Append(spec.Advance.ToString("0")).Append(", lateral ").Append(spec.Lateral.ToString("0"));
             }
             string zl = layout.Name + ":" + zonesLog;
@@ -177,8 +184,11 @@ namespace TacticalCombat
             zonesLog.Length = 0;
             for (int j = 0; j < reinf; j++)
             {
-                var spec = DeploymentLayouts.Reinforcement(layout, j);
+                var spec = DeploymentLayouts.Shown(DeploymentLayouts.Reinforcement(baseLayout, j));
                 Polyline(screen, ci++, Corners(spec), true, ReinfLine, 1.3f);
+                float share, course;
+                StartingSpeeds.Reinforcement(baseLayout, j, out share, out course);
+                StartArrow(screen, ref ci, ref li, spec, share, course);
             }
             for (int i = ci; i < curves.Count; i++) if (curves[i] != null) curves[i].AgeTransform.Visible = false;
             for (int i = li; i < labels.Count; i++) if (labels[i] != null) labels[i].AgeTransform.Visible = false;
@@ -186,7 +196,7 @@ namespace TacticalCombat
 
         private static Vector2[] Corners(DeploymentLayouts.Spec s)
         {
-            float front = DeploymentLayouts.Front, d = DeploymentLayouts.Depth, hw = DeploymentLayouts.Width * 0.5f;
+            float front = DeploymentLayouts.ShownFront, d = DeploymentLayouts.Depth, hw = DeploymentLayouts.Width * 0.5f;
             float a = s.Angle * Mathf.Deg2Rad;
             // zone axes in (forward, right) battlefield coordinates; + angle turns the front toward the right
             Vector2 zf = new Vector2(Mathf.Cos(a), Mathf.Sin(a)), zr = new Vector2(-Mathf.Sin(a), Mathf.Cos(a));
@@ -196,11 +206,44 @@ namespace TacticalCombat
             return c;
         }
 
+        private static readonly Color StartArrowColor = new Color(1f, 0.85f, 0.4f, 0.9f);
+
+        /// <summary>
+        /// Inertia: beside the zone (middle of its right edge, as in deployment) an arrow of fixed length along the
+        /// flotilla's starting course, or a dot when it starts still, with the starting speed in R next to it.
+        /// </summary>
+        private static void StartArrow(EncounterPlayScreen3D screen, ref int ci, ref int li, DeploymentLayouts.Spec s, float share, float course)
+        {
+            if (!Inertia.On) return;
+            share = Mathf.Max(0f, share * StartingSpeeds.Scale);
+            float d = DeploymentLayouts.Depth, hw = DeploymentLayouts.Width * 0.5f;
+            float a = s.Angle * Mathf.Deg2Rad, c = (s.Angle + course) * Mathf.Deg2Rad;
+            Vector2 zf = new Vector2(Mathf.Cos(a), Mathf.Sin(a)), zr = new Vector2(-Mathf.Sin(a), Mathf.Cos(a));
+            Vector2 fm = new Vector2(-(DeploymentLayouts.ShownFront - s.Advance), s.Lateral);
+            Vector2 b = fm - zf * (d * 0.5f) + zr * (hw + 40f);
+            string text = share.ToString("0.0#") + " R";
+            if (share <= 0f)
+            {
+                var dot = new Vector2[8];
+                for (int k = 0; k < 8; k++) { float t = k * Mathf.PI / 4f; Vector2 q = b + new Vector2(Mathf.Cos(t), Mathf.Sin(t)) * 10f; dot[k] = P(q.x, q.y); }
+                Polyline(screen, ci++, dot, true, StartArrowColor, 2f);
+                Label(screen, li++, P(b.x, b.y) + new Vector2(0f, 22f), text, StartArrowColor);
+                return;
+            }
+            Vector2 dir = new Vector2(Mathf.Cos(c), Mathf.Sin(c)), side = new Vector2(-dir.y, dir.x);
+            const float len = 120f, head = 30f;
+            Vector2 tail = b - dir * (len * 0.5f), tip = b + dir * (len * 0.5f);
+            Vector2 h1 = tip - dir * head + side * head * 0.6f, h2 = tip - dir * head - side * head * 0.6f;
+            Polyline(screen, ci++, new[] { P(tail.x, tail.y), P(tip.x, tip.y) }, false, StartArrowColor, 1.4f);
+            Polyline(screen, ci++, new[] { P(h1.x, h1.y), P(tip.x, tip.y), P(h2.x, h2.y) }, false, StartArrowColor, 1.4f);
+            Label(screen, li++, P(b.x, b.y) + new Vector2(0f, 22f), text, StartArrowColor);
+        }
+
         private static Vector2 Centre(DeploymentLayouts.Spec s)
         {
             float a = s.Angle * Mathf.Deg2Rad;
             Vector2 zf = new Vector2(Mathf.Cos(a), Mathf.Sin(a));
-            Vector2 c = new Vector2(-(DeploymentLayouts.Front - s.Advance), s.Lateral) - zf * (DeploymentLayouts.Depth * 0.5f);
+            Vector2 c = new Vector2(-(DeploymentLayouts.ShownFront - s.Advance), s.Lateral) - zf * (DeploymentLayouts.Depth * 0.5f);
             return P(c.x, c.y);
         }
 

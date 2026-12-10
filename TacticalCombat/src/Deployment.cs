@@ -36,6 +36,7 @@ namespace TacticalCombat
             public Vector3 VanillaFacing;
             public DeploymentLayouts.Area Area;
             public string Label;
+            public float StartShare, StartCourse; // Inertia: starting speed (share of R) and course off the zone's facing (StartingSpeeds)
         }
 
         internal class Ghost
@@ -281,6 +282,8 @@ namespace TacticalCombat
                     foreach (var z in list)
                     {
                         // the outer zones swapped: flotilla 1 takes the layout's third zone (left), flotilla 3 its first (right)
+                        if (z.Reinforcement) StartingSpeeds.Reinforcement(layout, reinf, out z.StartShare, out z.StartCourse);
+                        else StartingSpeeds.Zone(layout, 2 - Mathf.Clamp(z.Index, 0, 2), out z.StartShare, out z.StartCourse);
                         DeploymentLayouts.Spec spec = z.Reinforcement ? DeploymentLayouts.Reinforcement(layout, reinf++) : layout.Zones[2 - Mathf.Clamp(z.Index, 0, 2)];
                         Vector3 c = mid;
                         c.y = PlaneY;
@@ -290,6 +293,8 @@ namespace TacticalCombat
                         z.Label = z.Reinforcement ? "Reinforcements" : "Zone " + (z.Index + 1);
                         sb0.Append("\n    ").Append(z.Label).Append(": advance ").Append(spec.Advance.ToString("0")).Append(", lateral ").Append(spec.Lateral.ToString("0"))
                            .Append(spec.Angle != 0f ? ", angle " + spec.Angle.ToString("0") : "").Append(" at ").Append(z.Center.ToString("F0"));
+                        if (Inertia.On) sb0.Append(", start speed ").Append(z.StartShare.ToString("0.##")).Append(" x ").Append(StartingSpeeds.Scale.ToString("0.##"))
+                                           .Append(" R, course ").Append(z.StartCourse.ToString("+0;-0;0"));
                     }
                 }
                 Plugin.Log.LogInfo(sb0.ToString());
@@ -305,6 +310,7 @@ namespace TacticalCombat
                     g.Facing = z.Facing;
                 }
             }
+            PlaceEnemyPacks();
             // Keep ships inside their zone and out of each other's envelopes.
             var placed = new List<Spacing.Obstacle>();
             foreach (var g in ghosts)
@@ -334,6 +340,45 @@ namespace TacticalCombat
         }
 
         /// <summary>Show (true) or hide again before the warp-in (false) a ship's models.</summary>
+        // a pack member's spot around its leader: right / left abeam, then right / left 55° forward, 60 out (inside
+        // the 50-70 pack envelope, and at least the escorts' 50 apart)
+        private static readonly int[] PackSides = { 1, -1, 1, -1 };
+        private static readonly float[] PackAngles = { 0f, 0f, 55f, 55f };
+
+        /// <summary>
+        /// Enemy packs deploy together (AiPacks.md, rule 4): the packs of each enemy flotilla are grouped as at the first
+        /// turn (EnemyPacks.Plan, own flotilla only), and each member is placed next to its leader. EnemyPacks then
+        /// forms exactly these packs at the first planning turn.
+        /// </summary>
+        private static void PlaceEnemyPacks()
+        {
+            try
+            {
+                var byShip = new Dictionary<GalaxyEncounterShip, Ghost>();
+                foreach (var g in ghosts) if (!g.Zone.Own && !g.Zone.Reinforcement) byShip[g.Ship] = g;
+                var groups = EnemyPacks.Plan(byShip.Keys, s => byShip[s].Position, false);
+                int n = 0;
+                foreach (var grp in groups)
+                {
+                    Ghost lead;
+                    if (!byShip.TryGetValue(grp.Leader, out lead)) continue;
+                    var z = lead.Zone;
+                    for (int i = 0; i < grp.Members.Count && i < PackSides.Length; i++)
+                    {
+                        Ghost m;
+                        if (!byShip.TryGetValue(grp.Members[i], out m) || m.Zone != z) continue;
+                        Vector3 local = Squads.Offset(PackSides[i], 0.5f * (Squads.PackMin + Squads.PackMax), PackAngles[i]);
+                        m.Position = Clamp(z, lead.Position + z.Area.Right * local.x + z.Area.Forward * local.z);
+                        m.Facing = lead.Facing;
+                        n++;
+                    }
+                }
+                EnemyPacks.Planned(groups);
+                if (n > 0) Plugin.Log.LogInfo(Phase0Logging.Stamp() + " DEPLOY enemy packs: " + n + " ship(s) placed next to their Pack Lead");
+            }
+            catch (System.Exception e) { Plugin.Log.LogWarning("DEPLOY enemy packs: " + e.Message); }
+        }
+
         private static void SetArrived(GalaxyEncounterShip s, bool arrived)
         {
             try
@@ -353,6 +398,80 @@ namespace TacticalCombat
         {
             Quaternion rot = Quaternion.LookRotation(g.Facing, Vector3.up);
             TacticalMotion.AddSegment(g.Ship.EncounterShip.EncounterEntityGUID, 0.0, arrivalEnd, g.Position, rot, g.Position, g.Facing);
+            ApplyStartSpeed(g);
+        }
+
+        /// <summary>
+        /// Inertia: the ship leaves the arrival with its zone's starting speed and course (StartingSpeeds). A flotilla
+        /// starts together: the speed comes from its slowest ship's R.
+        /// </summary>
+        private static Vector3 ApplyStartSpeed(Ghost g)
+        {
+            if (!Inertia.On || g == null || g.Ship == null || g.Zone == null) return Vector3.zero;
+            float share;
+            Vector3 v = StartVelocity(g.Zone, out share);
+            if (v == Vector3.zero) return Vector3.zero;
+            TacticalMotion.SetCarry(g.Ship.EncounterShip.EncounterEntityGUID, v);
+            return v;
+        }
+
+        /// <summary>Inertia: a zone's starting velocity (per phase) and its share of R; zero when it starts still.</summary>
+        private static Vector3 StartVelocity(Zone z, out float share)
+        {
+            share = 0f;
+            if (!Inertia.On || z == null) return Vector3.zero;
+            share = z.StartShare * StartingSpeeds.Scale;
+            if (share <= 0f) return Vector3.zero;
+            float r = float.MaxValue;
+            foreach (var o in ghosts) if (o.Zone == z && o.Ship != null) r = Mathf.Min(r, Planning.Range(o.Ship));
+            if (r == float.MaxValue) return Vector3.zero;
+            Vector3 dir = Quaternion.AngleAxis(z.StartCourse, Vector3.up) * Flat(z.Area.Forward);
+            return dir * (share * r);
+        }
+
+        /// <summary>Where a zone's starting-velocity arrow begins: just outside the middle of its right edge.</summary>
+        private static Vector3 ArrowBase(Zone z)
+        {
+            Vector3 p = z.Area.Center + Flat(z.Area.Right) * (z.Area.HalfWidth + 25f);
+            p.y = z.Center.y;
+            return p;
+        }
+
+        private const float StartArrowLength = 17f;
+        private static readonly Color StartArrowColor = new Color(1f, 0.85f, 0.4f, 0.8f);
+
+        /// <summary>
+        /// Own zones (Inertia): beside the zone an arrow of fixed length along the flotilla's starting course, or a dot
+        /// when it starts still (the speed in R is the label next to it, OnGUILabels).
+        /// </summary>
+        private static void DrawStartArrows()
+        {
+            if (!Inertia.On) return;
+            foreach (var z in zones)
+            {
+                if (!z.Own) continue;
+                float share;
+                Vector3 v = StartVelocity(z, out share);
+                Vector3 c = ArrowBase(z);
+                if (v == Vector3.zero)
+                {
+                    Vector3 prev = c + new Vector3(4f, 0f, 0f);
+                    for (int i = 1; i <= 12; i++)
+                    {
+                        float a = 2f * Mathf.PI * i / 12f;
+                        Vector3 q = c + new Vector3(Mathf.Cos(a) * 4f, 0f, Mathf.Sin(a) * 4f);
+                        Planning.DrawSoftLine(prev, q, StartArrowColor, 1.2f);
+                        prev = q;
+                    }
+                    continue;
+                }
+                Vector3 d = v.normalized, side = Vector3.Cross(Vector3.up, d);
+                Vector3 tail = c - d * (StartArrowLength * 0.5f), tip = c + d * (StartArrowLength * 0.5f);
+                Planning.DrawSoftLine(tail, tip, StartArrowColor, 0.7f);
+                float head = 4f;
+                Planning.DrawSoftLine(tip, tip - d * head + side * head * 0.6f, StartArrowColor, 0.7f);
+                Planning.DrawSoftLine(tip, tip - d * head - side * head * 0.6f, StartArrowColor, 0.7f);
+            }
         }
 
         private static List<Spacing.Obstacle> Others(Ghost except)
@@ -643,10 +762,12 @@ namespace TacticalCombat
             {
                 Quaternion rot = Quaternion.LookRotation(g.Facing, Vector3.up);
                 TacticalMotion.AddSegment(g.Ship.EncounterShip.EncounterEntityGUID, 0.0, arrivalEnd, g.Position, rot, g.Position, g.Facing);
+                Vector3 sv = ApplyStartSpeed(g);
                 // Models stay in the "arrived" state: hiding them again (SetInitialStatus(false)) broke their rendering
                 // after the warp-in, so the arrival event takes over from the arrived state.
                 sb.Append("\n  ").Append(g.Zone.Own ? "own" : "enemy").Append(" ship ").Append(g.Ship.EncounterShip.ShipGUID)
                   .Append(" at ").Append(g.Position.ToString("F0")).Append(" yaw ").Append(rot.eulerAngles.y.ToString("F0"));
+                if (sv.sqrMagnitude > 0f) sb.Append(" start v ").Append(sv.magnitude.ToString("0")).Append(" yaw ").Append(Planning.Yaw(sv).ToString("0"));
             }
             Plugin.Log.LogInfo(sb.ToString());
             End();
@@ -719,6 +840,7 @@ namespace TacticalCombat
                 Planning.DrawSoftLine(br, bl, c, 0.55f);
                 Planning.DrawSoftLine(bl, fl, c, 0.55f);
             }
+            DrawStartArrows();
             DrawEnvelopes();
         }
 
@@ -776,6 +898,22 @@ namespace TacticalCombat
                 GUI.Label(new Rect(r.x + 1f, r.y + 1f, r.width, r.height), z.Label, labelStyle);
                 GUI.color = z.Reinforcement ? new Color(0.7f, 0.9f, 1f, 0.95f) : new Color(1f, 0.75f, 0.45f, 0.95f);
                 GUI.Label(r, z.Label, labelStyle);
+                // Inertia: the starting speed in R under the zone's arrow (or dot)
+                float share;
+                StartVelocity(z, out share);
+                if (Inertia.On)
+                {
+                    Vector3 tp = cam.WorldToScreenPoint(ArrowBase(z));
+                    if (tp.z > 0f)
+                    {
+                        string text = Mathf.Max(0f, share).ToString("0.0#") + " R";
+                        var tr = new Rect(tp.x - 80f, Screen.height - tp.y + 10f, 160f, 20f);
+                        GUI.color = new Color(0f, 0f, 0f, 0.7f);
+                        GUI.Label(new Rect(tr.x + 1f, tr.y + 1f, tr.width, tr.height), text, labelStyle);
+                        GUI.color = StartArrowColor;
+                        GUI.Label(tr, text, labelStyle);
+                    }
+                }
                 GUI.color = old;
             }
         }

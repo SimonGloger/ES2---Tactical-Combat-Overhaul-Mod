@@ -220,6 +220,8 @@ namespace TacticalCombat
             float x = r.xMax + 4f;
             if (x + w > Screen.width) x = r.x - 4f - w;
             float y = Mathf.Clamp(r.y, 0f, Mathf.Max(0f, Screen.height - h));
+            var hb = HeadingBox.Avoid;
+            if (hb.width > 0f && new Rect(x, y, w, h).Overlaps(hb) && hb.y - 6f - h >= 0f) y = Mathf.Min(y, hb.y - 6f - h);
             var box = new Rect(x, y, w, Mathf.Min(h, Screen.height - y));
             boxRect = box;
             GameSkin.Box(box);
@@ -237,6 +239,44 @@ namespace TacticalCombat
         }
 
         /// <summary>The tooltip window's visible rectangle in screen pixels (IMGUI, top-left origin).</summary>
+        // ------------------------------------------------------------------ tooltips off the heading box
+
+        [HarmonyPatch(typeof(Amplitude.Unity.Gui.GuiTooltipController), "UpdateTooltipPosition")]
+        private static class AfterPlace
+        {
+            private static void Postfix(Amplitude.Unity.Gui.GuiTooltipController __instance)
+            {
+                try
+                {
+                    var w = __instance.CurrentTooltipWindow;
+                    if (w != null) KeepOff(w.AgeTransform, HeadingBox.Avoid);
+                }
+                catch { }
+            }
+        }
+
+        /// <summary>
+        /// Moves a game tooltip off one of the mod's IMGUI panels (which would draw over it): above the panel if it
+        /// fits there, else beside it (right, or left).
+        /// </summary>
+        internal static void KeepOff(AgeTransform t, Rect avoid)
+        {
+            if (t == null || avoid.width <= 0f) return;
+            Rect r = TooltipScreenRect(t);
+            if (r.width <= 0f || !r.Overlaps(avoid)) return;
+            const float gap = 6f;
+            float dx = 0f, dy = 0f;
+            if (avoid.y - gap - r.height >= 0f) dy = avoid.y - gap - r.yMax;
+            else if (avoid.xMax + gap + r.width <= Screen.width) dx = avoid.xMax + gap - r.x;
+            else dx = avoid.x - gap - r.xMax;
+            float k = GameTooltip.AgeUnitsPerPixel(t);
+            t.X += dx * k;
+            t.Y += dy * k;
+            if (!loggedKeepOff) { loggedKeepOff = true; Plugin.Log.LogInfo("ShipTooltipModules: a game tooltip moved off the heading box by " + dx.ToString("0") + ", " + dy.ToString("0") + " px"); }
+        }
+
+        private static bool loggedKeepOff;
+
         private static Rect TooltipScreenRect(AgeTransform t)
         {
             Rect g = t.GetGlobalPosition();

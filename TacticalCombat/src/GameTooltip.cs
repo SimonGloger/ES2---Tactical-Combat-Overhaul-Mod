@@ -148,6 +148,7 @@ namespace TacticalCombat
                 float offX = t.Width * (1f - scale) * 0.5f, offY = t.Height * (1f - scale) * 0.5f;
                 t.X = x * k - offX;
                 t.Y = y * k - offY;
+                ShipTooltipModules.KeepOff(t, HeadingBox.Avoid);
             }
             catch (System.Exception e)
             {

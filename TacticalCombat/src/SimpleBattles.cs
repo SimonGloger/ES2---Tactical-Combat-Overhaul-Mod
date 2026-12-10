@@ -85,6 +85,12 @@ namespace TacticalCombat
             }
             Plugin.Log.LogInfo(Phase0Logging.Stamp() + " AUTO-RESOLVE attackers " + A.Alive.Count + " left / " + A.Dead.Count + " lost, defenders " +
                                D.Alive.Count + " left / " + D.Dead.Count + " lost: " + (winner == 1 ? "attackers win" : winner == 2 ? "defenders win" : "draw"));
+            if (current != null)
+            {
+                var lost = new HashSet<Ship>(A.Dead);
+                lost.UnionWith(D.Dead);
+                AiIntel.AddResolved((ulong)current.GUID, attackers.Concat(defenders), lost);
+            }
             Kills(D.Dead, A.Alive);
             Kills(A.Dead, D.Alive);
             Survivors(A, winner == 1, D.ValueLost);

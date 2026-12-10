@@ -107,6 +107,7 @@ namespace TacticalCombat
                         {
                             use = null;
                             int v = name.IndexOf(AiDesigns.VariantInfix);
+                            if (v <= 0) v = name.IndexOf(AiDesigns.PackInfix); // Pack Lead variants likewise
                             if (v > 0 && has(name.Substring(0, v))) use = name.Substring(0, v);
                             if (use == null)
                             {

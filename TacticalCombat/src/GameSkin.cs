@@ -249,7 +249,7 @@ namespace TacticalCombat
             if (Event.current.type != EventType.Repaint) return;
             if (frame == null || !Active) { GUI.Box(r, GUIContent.none); return; }
             var old = GUI.color;
-            GUI.color = tint;
+            GUI.color = new Color(tint.r, tint.g, tint.b, tint.a * old.a); // fades with what it frames
             frameStyle.Draw(r, false, false, false, false);
             GUI.color = old;
         }

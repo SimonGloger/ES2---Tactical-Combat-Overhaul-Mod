@@ -11,7 +11,7 @@ namespace TacticalCombat
     ///  - Straighter: a missile (and a boarding torpedo) leaves its launcher along the launcher's own axis and then
     ///    steers onto its target on the GPU; that angle makes the arc. The launch direction is turned towards the
     ///    target (Straighten = share of the way).
-    ///  - Fewer: every second missile a turret would show is not drawn (a launcher fired visibly twice per salvo).
+    ///  - Fewer: every second missile a turret would show is not drawn (a launcher fired visibly twice per salvo). Not the Blast Effect Battery: one projectile per shot.
     ///  - Followers: each drawn missile (30 % smaller) has two visual copies trailing 5-10 behind it, like wingmen.
     ///  - Faster: each drawn missile leaves half its flight time later and flies twice as fast, so it still arrives
     ///    when the simulation's hit lands. The launch waits in a small queue that the turret's own clock releases.
@@ -47,6 +47,9 @@ namespace TacticalCombat
         private static int queued, launched, late, dropped, failed, skipped, seenShots; // per battle, logged on Clear
         private const int LogShots = 8; // the first shots and launches of a battle are logged one by one
 
+        /// <summary>One-projectile launchers (the Blast Effect Battery's MissileAOE): every shot is drawn, never thinned out.</summary>
+        private static bool Single(GalaxyWeaponDefinition d) { return d != null && d.name != null && d.name.IndexOf("AOE", System.StringComparison.Ordinal) >= 0; }
+
         [HarmonyPatch(typeof(GalaxyModuleTurretThreeAxis), "CreateParticle")]
         private static class Shot
         {
@@ -68,7 +71,7 @@ namespace TacticalCombat
                         int n;
                         shotCounter.TryGetValue(__instance, out n);
                         shotCounter[__instance] = n + 1;
-                        if (n % ShowEvery != 0) { skipped++; return false; }
+                        if (n % ShowEvery != 0 && !Single(galaxyWeaponDefinition)) { skipped++; return false; }
                         // faster: launched later by half the flight, flown in the other half
                         if (SpeedFactor > 1f && flyDuration > 0.05f) // faster than real: launched late from a queue
                         {

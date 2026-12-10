@@ -190,6 +190,12 @@ namespace TacticalCombat
             catch { }
             if (fires.Count > 4000) fires.Clear();
             fires[w] = ok;
+            if (!ok)
+            {
+                var bs = Deeds.ShipOfModule(w);
+                Plugin.Log.LogInfo("EMP launcher on battle ship " + (bs != null ? bs.EncounterEntityGUID.ToString() : "?") +
+                    " will not fire this battle: not in a front-facing slot, or its twin slot is not empty");
+            }
             return ok;
         }
 
@@ -215,16 +221,26 @@ namespace TacticalCombat
 
         private static readonly Amplitude.StaticString EffectiveDamage = "EffectiveDamage";
 
-        /// <summary>First hit event of a salvo (HonorificEffects): an EMP salvo does no damage and disables its target. True if it was an EMP.</summary>
-        internal static bool OnHit(BattleSimulationSalvo salvo, BattleSimulation sim)
+        /// <summary>
+        /// Hit events of a salvo (HonorificEffects): true if it is an EMP salvo. Its damage is zeroed at every event
+        /// (a missile crossing a shield raises Attack_HitShield before the hit). Only the real hit (Attack_PrepareHitTarget,
+        /// which a miss never raises) disables the ship: at the shield crossing the game has not picked the part of
+        /// the ship hit yet, and the missile may still miss.
+        /// </summary>
+        internal static bool OnHit(BattleSimulationSalvo salvo, EncounterEventType eventType, IBattleSimulationEntity eventTarget, BattleSimulation sim)
         {
             var def = salvo.Launcher != null ? salvo.Launcher.WeaponModuleDefinition : null;
             int tier = TierOf(def != null ? def.Name.ToString() : null);
             if (tier <= 0) return false;
             salvo.SetPropertyBaseValue(EffectiveDamage, 0f);
             salvo.Refresh();
-            var target = Deeds.ShipOfEntity(salvo.SubTarget);
-            if (target == null || target.Status != EncounterEntityStatus.Alive) return true;
+            if (eventType != EncounterEventType.Attack_PrepareHitTarget) return true;
+            var target = Deeds.ShipOfEntity(eventTarget) ?? Deeds.ShipOfEntity(salvo.SubTarget) ?? salvo.Target as BattleSimulationShip;
+            if (target == null || target.Status != EncounterEntityStatus.Alive)
+            {
+                Plugin.Log.LogInfo(Phase0Logging.Stamp() + " EMP hit, but no living ship to disable (" + (eventTarget != null ? eventTarget.GetType().Name : "no target") + ")");
+                return true;
+            }
             ulong key = target.EncounterEntityGUID;
             int phase = sim.CurrentPhaseIndex;
             Disabled d;
@@ -232,6 +248,58 @@ namespace TacticalCombat
             d.To = Mathf.Max(d.To, phase + TurnsOf(tier));
             Plugin.Log.LogInfo(Phase0Logging.Stamp() + " EMP battle ship " + key + " disabled for battle turns " + d.From + ".." + d.To);
             return true;
+        }
+
+        // ------------------------------------------------------------------ log: what became of each EMP salvo
+
+        // EMP salvos in flight -> "ship A at ship B" (logged when they hit, miss, lose the target or are shot down)
+        private static readonly Dictionary<BattleSimulationSalvo, string> inFlight = new Dictionary<BattleSimulationSalvo, string>();
+
+        private static string Guid(BattleSimulationShip s) { return s != null ? s.EncounterEntityGUID.ToString() : "?"; }
+
+        [HarmonyPatch(typeof(BattleSimulation), nameof(BattleSimulation.RaiseBattleSimulationEvent))]
+        private static class Track
+        {
+            private static void Prefix(BattleSimulation __instance, EncounterEventType eventType, IBattleSimulationEntity initiator, IBattleSimulationEntity target)
+            {
+                if (eventType != EncounterEventType.Attack_PrepareSalvoLaunched && eventType != EncounterEventType.Attack_PrepareHitTarget &&
+                    eventType != EncounterEventType.Attack_Miss && eventType != EncounterEventType.Attack_TargetLost) return;
+                var salvo = initiator as BattleSimulationSalvo;
+                if (salvo == null) return;
+                try
+                {
+                    if (eventType == EncounterEventType.Attack_PrepareSalvoLaunched)
+                    {
+                        var def = salvo.Launcher != null ? salvo.Launcher.WeaponModuleDefinition : null;
+                        if (TierOf(def != null ? def.Name.ToString() : null) <= 0) return;
+                        string who = "battle ship " + Guid(Deeds.ShipOfModule(salvo.Launcher)) + " at ship " + Guid(Deeds.ShipOfEntity(target));
+                        if (inFlight.Count > 500) inFlight.Clear();
+                        inFlight[salvo] = who;
+                        Plugin.Log.LogInfo(Phase0Logging.Stamp() + " EMP launched by " + who + " (battle turn " + __instance.CurrentPhaseIndex + ")");
+                        return;
+                    }
+                    string w;
+                    if (!inFlight.TryGetValue(salvo, out w)) return;
+                    inFlight.Remove(salvo);
+                    string what = eventType == EncounterEventType.Attack_PrepareHitTarget ? "hit" : eventType == EncounterEventType.Attack_Miss ? "missed" : "lost its target";
+                    Plugin.Log.LogInfo(Phase0Logging.Stamp() + " EMP salvo of " + w + " " + what);
+                }
+                catch { }
+            }
+        }
+
+        /// <summary>An EMP salvo destroyed without hitting, missing or losing its target was shot down (flak, fighters).</summary>
+        [HarmonyPatch(typeof(BattleSimulationEntity), "Destroy", new[] { typeof(IEncounterReportInstructionsContainer) })]
+        private static class ShotDown
+        {
+            private static void Prefix(BattleSimulationEntity __instance)
+            {
+                var salvo = __instance as BattleSimulationSalvo;
+                string w;
+                if (salvo == null || inFlight.Count == 0 || !inFlight.TryGetValue(salvo, out w)) return;
+                inFlight.Remove(salvo);
+                Plugin.Log.LogInfo(Phase0Logging.Stamp() + " EMP salvo of " + w + " was shot down");
+            }
         }
 
         /// <summary>Disabled ships and misplaced EMP launchers do not fire.</summary>
@@ -309,6 +377,6 @@ namespace TacticalCombat
         /// <summary>Battle turns this ship stays disabled, counted from the turn being planned (0: free).</summary>
         internal static int TurnsLeftForPlanning(ulong ship) { return lastStarted < 0 ? 0 : TurnsLeft(ship, lastStarted + 1); }
 
-        internal static void ClearBattle() { disabled.Clear(); lastLength.Clear(); coastLength.Clear(); fires.Clear(); }
+        internal static void ClearBattle() { disabled.Clear(); lastLength.Clear(); coastLength.Clear(); fires.Clear(); inFlight.Clear(); }
     }
 }

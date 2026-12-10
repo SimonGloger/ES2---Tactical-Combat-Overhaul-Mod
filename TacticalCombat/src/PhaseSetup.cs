@@ -132,7 +132,7 @@ namespace TacticalCombat
             catch { return; }
             if (all == null || all.Length == 0) return;
 
-            int n = Mathf.Clamp(battlePhases.Value, 1, 30);
+            int n = Mathf.Clamp(Inertia.On ? Inertia.BattlePhases : battlePhases.Value, 1, 30);
             double duration = Mathf.Max(1f, battlePhaseDuration.Value);
             foreach (var seq in all)
             {

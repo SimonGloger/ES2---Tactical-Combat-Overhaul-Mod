@@ -77,7 +77,8 @@ namespace TacticalCombat
             bool alive = sq.Status == EncounterEntityStatus.Alive;
             bool bot = RepairBots.IsBot(sq);
             bool own = SquadronControl.Controlled.Contains(guid);
-            BattleSimulationShip target = alive ? TargetOf(sq, sim, own, bot) : null;
+            bool managed = own || SquadronControl.AiManaged.Contains(guid); // runs on the mod's orders
+            BattleSimulationShip target = alive ? TargetOf(sq, sim, managed, bot) : null;
 
             Run run;
             if (active.TryGetValue(guid, out run))
@@ -92,7 +93,7 @@ namespace TacticalCombat
                 run.End = now;
                 active.Remove(guid);
                 if (!bot) lockedOut[guid] = run.Ship;
-                if (!bot && own && why == "timed out") finished.Add(guid);
+                if (!bot && managed && why == "timed out") finished.Add(guid);
                 Plugin.Log.LogInfo(Phase0Logging.Stamp() + " RUN " + (bot ? "repair bots " : own ? "squadron " : "enemy squadron ") + guid +
                                    " on ship " + run.Ship + " ended (" + why + ") after " + (now - run.Start).ToString("0.0") + " s, health " + Health(sq));
                 return;

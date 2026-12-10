@@ -30,7 +30,7 @@ namespace TacticalCombat
         private static readonly HashSet<ulong> failed = new HashSet<ulong>();
         private static readonly HashSet<ulong> shown = new HashSet<ulong>();
 
-        private struct Pose { public Shape Shape; public Vector3 Pos; public Quaternion Rot; }
+        private struct Pose { public Shape Shape; public Vector3 Pos; public Quaternion Rot; public Color Color; }
         private static readonly List<Pose> poses = new List<Pose>();
 
         /// <summary>Confirmed headings: a green check at the corner of the ship's end-of-turn icon (centre, icon size, stroke width).</summary>
@@ -39,6 +39,9 @@ namespace TacticalCombat
         private static readonly Color CheckColor = new Color(0.35f, 1f, 0.45f, 0.95f);
 
         private static readonly Color GhostColor = new Color(1f, 1f, 1f, 0.85f);
+        private static readonly Color DriftGhostColor = new Color(0.75f, 0.85f, 1f, 0.35f); // Inertia: where the ship drifts without thrust
+        private static readonly Color NextGhostColor = new Color(0.75f, 0.85f, 1f, 0.22f);  // Inertia: the turn after, drifting on
+        private static readonly Color NextGhostSelectedColor = new Color(0.75f, 0.85f, 1f, 0.38f);
 
         internal static void Init(ConfigFile config)
         {
@@ -53,6 +56,7 @@ namespace TacticalCombat
             poses.Clear();
             checks.Clear();
             if (!Planning.IsActive || Deployment.Active) return;
+            bool nextTurn = Inertia.On && Planning.InScanView(); // Inertia, tactical view: a second ghost one turn further
             foreach (var s in Planning.OwnShips())
             {
                 ulong guid = s.EncounterShip.EncounterEntityGUID;
@@ -69,10 +73,26 @@ namespace TacticalCombat
                     if (still) { size /= Mathf.Max(0.1f, scale.Value); width = Mathf.Max(0.3f, width / Mathf.Max(0.1f, scale.Value)); }
                     checks.Add(new Check { Pos = still ? s.Position : pos, Size = size, Width = width });
                 }
+                if (shape != null && Inertia.On)
+                {
+                    Vector3 drift;
+                    Quaternion driftRot;
+                    if (InertiaHud.DriftGhost(s, pos, out drift, out driftRot))
+                        poses.Add(new Pose { Shape = shape, Pos = drift, Rot = driftRot, Color = DriftGhostColor });
+                }
+                if (shape != null && nextTurn)
+                {
+                    // the turn after: from the end of this turn's order, drifting on at its end velocity, same heading.
+                    // Escorts and pack followers: their leader's ghost stands for the group.
+                    Vector3 next;
+                    if (InertiaHud.NextTurnPoint(s, o, pos, out next))
+                        poses.Add(new Pose { Shape = shape, Pos = next, Rot = Quaternion.LookRotation(facing, Vector3.up),
+                                             Color = Planning.IsSelected(s) ? NextGhostSelectedColor : NextGhostColor });
+                }
                 if (still) continue; // not moving: no ghost
                 if (shape == null) continue;
                 shown.Add(guid);
-                poses.Add(new Pose { Shape = shape, Pos = pos, Rot = Quaternion.LookRotation(facing, Vector3.up) });
+                poses.Add(new Pose { Shape = shape, Pos = pos, Rot = Quaternion.LookRotation(facing, Vector3.up), Color = GhostColor });
             }
         }
 
@@ -97,7 +117,7 @@ namespace TacticalCombat
                         d.y = 0f;
                         if (d.sqrMagnitude < 1e-6f) continue;
                         Vector3 n = Vector3.Cross(Vector3.up, d.normalized) * hw;
-                        GL.Color(GhostColor);
+                        GL.Color(p.Color);
                         GL.Vertex(a - n); GL.Vertex(a + n); GL.Vertex(b + n); GL.Vertex(b - n);
                     }
             }

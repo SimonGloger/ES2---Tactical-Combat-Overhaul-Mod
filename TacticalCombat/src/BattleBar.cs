@@ -1,3 +1,4 @@
+using BepInEx.Configuration;
 using UnityEngine;
 
 namespace TacticalCombat
@@ -36,6 +37,58 @@ namespace TacticalCombat
 
         /// <summary>Gap in pixels between the heading box and the top of the clock's visible elements.</summary>
         internal const float HeadingGap = 4f;
+        private static ConfigEntry<float> headingDrop;
+
+        internal static void Init(ConfigFile config)
+        {
+            headingDrop = config.Bind("UI", "HeadingBoxDrop", 56f,
+                "How far (pixels at 1440 screen height, scaled) the heading box sits below the top of the battle clock's panel, which " +
+                "reaches higher than the clock's drawn face. It never goes below the top of the ship-count panels beside the clock. 0 = the panel top (the old place).");
+        }
+
+        /// <summary>
+        /// Where the heading box's bottom edge goes: the clock panel's top, lowered by HeadingBoxDrop (the panel's rect
+        /// starts well above its drawn face), but never into the ship-count panels beside the clock.
+        /// </summary>
+        internal static float HeadingBottom(Rect clock, float top)
+        {
+            float drop = headingDrop != null ? Mathf.Max(0f, headingDrop.Value) * Screen.height / 1440f : 0f;
+            float bottom = Mathf.Max(top, clock.y + drop);
+            float side = SideTop();
+            if (side < bottom) bottom = Mathf.Max(top, side);
+            return bottom - HeadingGap;
+        }
+
+        private static float sideTop = float.MaxValue;
+        private static int sideTopFrame = -1000;
+
+        /// <summary>Top of the visible elements of the two ship-count panels beside the clock (re-measured once a second).</summary>
+        private static float SideTop()
+        {
+            if (Time.frameCount - sideTopFrame <= 60) return sideTop;
+            sideTopFrame = Time.frameCount;
+            sideTop = float.MaxValue;
+            try
+            {
+                var s = Screen_();
+                if (s == null) return sideTop;
+                foreach (var p in new GuiPanel[] { s.BattleStateGroupPanelLeft, s.BattleStateGroupPanelRight })
+                {
+                    if (p == null || p.AgeTransform == null || !p.AgeTransform.IsVisibleInHierarchy()) continue;
+                    float k = GameTooltip.AgeUnitsPerPixel(p.AgeTransform);
+                    float keep = visibleTop;
+                    visibleTop = float.MaxValue;
+                    LeafTop(p.AgeTransform, k, 0);
+                    sideTop = Mathf.Min(sideTop, visibleTop);
+                    visibleTop = keep;
+                }
+                if (!loggedSide) { loggedSide = true; Plugin.Log.LogInfo("Battle bar: ship-count panels' visible top " + (sideTop < float.MaxValue ? sideTop.ToString("0") : "none")); }
+            }
+            catch (System.Exception e) { Plugin.Log.LogWarning("Battle bar: side top: " + e.Message); sideTop = float.MaxValue; }
+            return sideTop;
+        }
+
+        private static bool loggedSide;
         private static float visibleTop;
         private static int visibleTopFrame = -1000;
         private static bool loggedTop;
